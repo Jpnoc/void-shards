@@ -423,6 +423,7 @@ async function clearCells(initial, opts = {}) {
     const cell = cellAt(r, c); if (!cell) continue;
     toClear.add(k);
     if (cell.block) { blockHits.add(k); continue; }
+    if (opts.shatter && cell.ice > 1) cell.ice = 1; // combos smash thick frost in one go: the hit below takes the last layer
     const g = cell.gem;
     if (g && g.special && !g.used && !g.locked) { g.used = true; queue.push(...specialArea(g, r, c)); playSpecialFx(g, r, c); }
   }
@@ -540,7 +541,7 @@ async function doCombo(g1, p1, g2, p2) {
       fx.push({ type: 'rays', x: center(...pp).x, y: center(...pp).y, t: 0, life: 1.2, max: cs * 8, spin: 3, n: 24, rainbow: true });
       texts.push({ text: 'TOTAL ERASURE', x: W / 2, y: oy + cs * 4, t: 0, life: 1.6, color: '#ffffff', size: 40, big: true });
       fx.push({ type: 'ring', x: center(...pp).x, y: center(...pp).y, t: 0, life: 1, max: cs * 10, color: '#ffffff' });
-      await clearCells(allCells(), { bonus: 5000 }); return;
+      await clearCells(allCells(), { bonus: 5000, shatter: true }); return;
     }
     const color = og.color, targets = [];
     forEachGem((x, r, c) => { if (x.color === color && x !== pg && !x.special) targets.push([r, c]); });
@@ -549,7 +550,7 @@ async function doCombo(g1, p1, g2, p2) {
       targets.forEach(([r, c]) => { const x = gemAt(r, c); x.special = og.special === 'nova' ? 'nova' : (Math.random() < 0.5 ? 'row' : 'col'); x.pop = 1; });
       await wait(450);
     }
-    await clearCells([pp, op, ...targets], { bonus: 1000 }); return;
+    await clearCells([pp, op, ...targets], { bonus: 1000, shatter: true }); return;
   }
   // two non-prism specials
   g1.used = g2.used = true;
@@ -573,7 +574,7 @@ async function doCombo(g1, p1, g2, p2) {
     fx.push({ type: 'beam', dir: 'h', r, c, t: 0, life: 0.5, color: '#ffffff' }); fx.push({ type: 'beam', dir: 'v', r, c, t: 0, life: 0.5, color: '#ffffff' });
     Audio2.sfx.beam(); shake = 14; kick(0.04); vibrate(50); lineSparks('h', r, c, '#ffffff'); lineSparks('v', r, c, '#ffffff');
   }
-  await clearCells(cells.filter(([a, b]) => inBounds(a, b)), { bonus: 800 });
+  await clearCells(cells.filter(([a, b]) => inBounds(a, b)), { bonus: 800, shatter: true });
 }
 
 async function endTurn() {
