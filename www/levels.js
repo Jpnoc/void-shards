@@ -39,6 +39,7 @@ const LEVELS = [
     tip: 'Fewer moves, bigger quotas. Every swap must count.',
     map: ['###..###', '##....##', '#......#', '........', '........', '#......#', '##....##', '###..###'] },
   { moves: 30, colors: 6, goals: [{ type: 'ice' }], stars: [5000, 10000, 15000],
+    tip: 'Thick blue frost takes TWO hits. After the first it turns pale and cracked.',
     map: ['IIIIIIII', 'I.L..L.I', 'I......I', 'I.IIII.I', 'I.IIII.I', 'I......I', 'I.L..L.I', 'IIIIIIII'] },
   { moves: 28, colors: 6, goals: [{ type: 'bombs', n: 10 }], stars: [4500, 9000, 13500], bombRate: 0.07, bombTimer: 10,
     tip: 'Bombs rain from the void. Shorter fuses.',
