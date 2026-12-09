@@ -319,11 +319,14 @@ const canFall = (r, c) => { const g = gemAt(r, c); return g && !g.locked; };
 // a cell spawns new shards if nothing above it can ever drop a shard down (holes, obsidian, corruption)
 function isSpawn(r, c) { for (let i = r - 1; i >= 0; i--) { const a = grid[i][c]; if (a.exists && !a.block) return false; } return true; }
 function moveGem(fr, fc, tr, tc) { const g = grid[fr][fc].gem; grid[fr][fc].gem = null; grid[tr][tc].gem = g; g.tx = tc; g.ty = tr; }
+// a cell boxed in by obsidian, corruption, holes or the board edge on all four sides can't be matched or swapped
+const walledIn = (r, c) => ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dr, dc]) => { const n = cellAt(r + dr, c + dc); return n && !n.block; });
 function spawnGem(r, c, stack) {
   const g = newGem(rand(level.colors), r, c);
   g.y = r - 1 - stack; g.v = 3;
   const live = countBombs();
-  if (level.bombRate && live < 3 && !bombGoalDone() && Math.random() < level.bombRate) { g.bomb = level.bombTimer || 8; g.bombMax = g.bomb; g.fresh = true; }
+  // never drop a bomb into a walled-in pocket (e.g. between obsidian on level 18)
+  if (level.bombRate && !walledIn(r, c) && live < 3 && !bombGoalDone() && Math.random() < level.bombRate) { g.bomb = level.bombTimer || 8; g.bombMax = g.bomb; g.fresh = true; }
   grid[r][c].gem = g;
 }
 // once the "defuse bombs" goal is met, no new bombs appear and any left are made safe
@@ -583,7 +586,8 @@ async function endTurn() {
   if (bombGoalDone()) defuseAllBombs();
   // void bombs tick down
   let worst = 99, boom = null;
-  forEachGem((g, r, c) => { if (!g.bomb) return; if (g.fresh) { g.fresh = false; return; } g.bomb--; g.pop = 0.6; if (g.bomb < worst) worst = g.bomb; if (g.bomb <= 0 && !boom) boom = [r, c]; });
+  // a bomb walled in where no match can reach it holds its fuse until a neighbour opens up, so it can't cause an unavoidable loss
+  forEachGem((g, r, c) => { if (!g.bomb) return; if (g.fresh) { g.fresh = false; return; } if (walledIn(r, c)) return; g.bomb--; g.pop = 0.6; if (g.bomb < worst) worst = g.bomb; if (g.bomb <= 0 && !boom) boom = [r, c]; });
   if (worst < 99) Audio2.sfx.tick(worst <= 3);
   if (boom) {
     const p = center(...boom);
@@ -727,7 +731,7 @@ document.querySelectorAll('.boost').forEach(btn => btn.onclick = async () => {
   Economy.useBooster(b); busy = true; selected = null; hint = null;
   if (b === 'shuffle') { Audio2.sfx.swap(); shuffleInstant(); await waitSettled(); }
   if (b === 'defuse') {
-    forEachGem((g, r, c) => { if (g.bomb) { g.bomb = level.bombTimer || 9; g.pop = 1; const p = center(r, c); fx.push({ type: 'ring', x: p.x, y: p.y, t: 0, life: 0.6, max: cs * 1.5, color: '#7dffa8' }); } });
+    forEachGem((g, r, c) => { if (g.bomb) { g.bomb = Math.max(g.bomb, g.bombMax || level.bombTimer || 9); g.pop = 1; const p = center(r, c); fx.push({ type: 'ring', x: p.x, y: p.y, t: 0, life: 0.6, max: cs * 1.5, color: '#7dffa8' }); } });
     Audio2.sfx.purge(); texts.push({ text: 'BOMBS RESET', x: W / 2, y: oy + cs * 4, t: 0, life: 1.2, color: '#7dffa8', size: 30, big: true });
     await wait(400);
   }
