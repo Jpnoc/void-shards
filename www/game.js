@@ -319,11 +319,14 @@ const canFall = (r, c) => { const g = gemAt(r, c); return g && !g.locked; };
 // a cell spawns new shards if nothing above it can ever drop a shard down (holes, obsidian, corruption)
 function isSpawn(r, c) { for (let i = r - 1; i >= 0; i--) { const a = grid[i][c]; if (a.exists && !a.block) return false; } return true; }
 function moveGem(fr, fc, tr, tc) { const g = grid[fr][fc].gem; grid[fr][fc].gem = null; grid[tr][tc].gem = g; g.tx = tc; g.ty = tr; }
+// a cell boxed in by obsidian, corruption, holes or the board edge on all four sides can't be matched or swapped
+const walledIn = (r, c) => ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dr, dc]) => { const n = cellAt(r + dr, c + dc); return n && !n.block; });
 function spawnGem(r, c, stack) {
   const g = newGem(rand(level.colors), r, c);
   g.y = r - 1 - stack; g.v = 3;
   const live = countBombs();
-  if (level.bombRate && live < 3 && !bombGoalDone() && Math.random() < level.bombRate) { g.bomb = level.bombTimer || 8; g.bombMax = g.bomb; g.fresh = true; }
+  // never drop a bomb into a walled-in pocket (e.g. between obsidian on level 18)
+  if (level.bombRate && !walledIn(r, c) && live < 3 && !bombGoalDone() && Math.random() < level.bombRate) { g.bomb = level.bombTimer || 8; g.bombMax = g.bomb; g.fresh = true; }
   grid[r][c].gem = g;
 }
 // once the "defuse bombs" goal is met, no new bombs appear and any left are made safe
@@ -423,6 +426,7 @@ async function clearCells(initial, opts = {}) {
     const cell = cellAt(r, c); if (!cell) continue;
     toClear.add(k);
     if (cell.block) { blockHits.add(k); continue; }
+    if (opts.shatter && cell.ice > 1) cell.ice = 1; // combos smash thick frost in one go: the hit below takes the last layer
     const g = cell.gem;
     if (g && g.special && !g.used && !g.locked) { g.used = true; queue.push(...specialArea(g, r, c)); playSpecialFx(g, r, c); }
   }
@@ -433,7 +437,7 @@ async function clearCells(initial, opts = {}) {
     if (matched.has(k)) for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const n = cellAt(r + dr, c + dc); if (n && n.block) blockHits.add(key(r + dr, c + dc)); }
     const g = cell.gem; if (!g) continue;
     const p = center(r, c);
-    if (cell.ice > 0) { cell.ice--; iceCracked = true; burst(p.x, p.y, '#bff4ff', 10, 5); }
+    if (cell.ice > 0) { cell.ice--; iceCracked = true; burst(p.x, p.y, '#bff4ff', cell.ice > 0 ? 22 : 10, 5); if (cell.ice > 0) { burst(p.x, p.y, '#ffffff', 8, 7, 'spark'); fx.push({ type: 'ring', x: p.x, y: p.y, t: 0, life: 0.35, max: cs * 0.9, color: '#bff4ff' }); } }
     if (g.locked) { g.locked = false; burst(p.x, p.y, '#c9c9d6', 12, 5); Audio2.sfx.crack(); continue; }
     cell.gem = null; cleared++; sx += p.x; sy += p.y;
     if (g.special !== 'prism') collected[g.color]++;
@@ -540,7 +544,7 @@ async function doCombo(g1, p1, g2, p2) {
       fx.push({ type: 'rays', x: center(...pp).x, y: center(...pp).y, t: 0, life: 1.2, max: cs * 8, spin: 3, n: 24, rainbow: true });
       texts.push({ text: 'TOTAL ERASURE', x: W / 2, y: oy + cs * 4, t: 0, life: 1.6, color: '#ffffff', size: 40, big: true });
       fx.push({ type: 'ring', x: center(...pp).x, y: center(...pp).y, t: 0, life: 1, max: cs * 10, color: '#ffffff' });
-      await clearCells(allCells(), { bonus: 5000 }); return;
+      await clearCells(allCells(), { bonus: 5000, shatter: true }); return;
     }
     const color = og.color, targets = [];
     forEachGem((x, r, c) => { if (x.color === color && x !== pg && !x.special) targets.push([r, c]); });
@@ -549,7 +553,7 @@ async function doCombo(g1, p1, g2, p2) {
       targets.forEach(([r, c]) => { const x = gemAt(r, c); x.special = og.special === 'nova' ? 'nova' : (Math.random() < 0.5 ? 'row' : 'col'); x.pop = 1; });
       await wait(450);
     }
-    await clearCells([pp, op, ...targets], { bonus: 1000 }); return;
+    await clearCells([pp, op, ...targets], { bonus: 1000, shatter: true }); return;
   }
   // two non-prism specials
   g1.used = g2.used = true;
@@ -573,7 +577,7 @@ async function doCombo(g1, p1, g2, p2) {
     fx.push({ type: 'beam', dir: 'h', r, c, t: 0, life: 0.5, color: '#ffffff' }); fx.push({ type: 'beam', dir: 'v', r, c, t: 0, life: 0.5, color: '#ffffff' });
     Audio2.sfx.beam(); shake = 14; kick(0.04); vibrate(50); lineSparks('h', r, c, '#ffffff'); lineSparks('v', r, c, '#ffffff');
   }
-  await clearCells(cells.filter(([a, b]) => inBounds(a, b)), { bonus: 800 });
+  await clearCells(cells.filter(([a, b]) => inBounds(a, b)), { bonus: 800, shatter: true });
 }
 
 async function endTurn() {
@@ -582,7 +586,8 @@ async function endTurn() {
   if (bombGoalDone()) defuseAllBombs();
   // void bombs tick down
   let worst = 99, boom = null;
-  forEachGem((g, r, c) => { if (!g.bomb) return; if (g.fresh) { g.fresh = false; return; } g.bomb--; g.pop = 0.6; if (g.bomb < worst) worst = g.bomb; if (g.bomb <= 0 && !boom) boom = [r, c]; });
+  // a bomb walled in where no match can reach it holds its fuse until a neighbour opens up, so it can't cause an unavoidable loss
+  forEachGem((g, r, c) => { if (!g.bomb) return; if (g.fresh) { g.fresh = false; return; } if (walledIn(r, c)) return; g.bomb--; g.pop = 0.6; if (g.bomb < worst) worst = g.bomb; if (g.bomb <= 0 && !boom) boom = [r, c]; });
   if (worst < 99) Audio2.sfx.tick(worst <= 3);
   if (boom) {
     const p = center(...boom);
@@ -726,7 +731,7 @@ document.querySelectorAll('.boost').forEach(btn => btn.onclick = async () => {
   Economy.useBooster(b); busy = true; selected = null; hint = null;
   if (b === 'shuffle') { Audio2.sfx.swap(); shuffleInstant(); await waitSettled(); }
   if (b === 'defuse') {
-    forEachGem((g, r, c) => { if (g.bomb) { g.bomb = level.bombTimer || 9; g.pop = 1; const p = center(r, c); fx.push({ type: 'ring', x: p.x, y: p.y, t: 0, life: 0.6, max: cs * 1.5, color: '#7dffa8' }); } });
+    forEachGem((g, r, c) => { if (g.bomb) { g.bomb = Math.max(g.bomb, g.bombMax || level.bombTimer || 9); g.pop = 1; const p = center(r, c); fx.push({ type: 'ring', x: p.x, y: p.y, t: 0, life: 0.6, max: cs * 1.5, color: '#7dffa8' }); } });
     Audio2.sfx.purge(); texts.push({ text: 'BOMBS RESET', x: W / 2, y: oy + cs * 4, t: 0, life: 1.2, color: '#7dffa8', size: 30, big: true });
     await wait(400);
   }
@@ -759,7 +764,7 @@ function burst(x, y, color, n, speed, kind = 'shard') {
       max: kind === 'spark' ? 0.25 + Math.random() * 0.3 : kind === 'ember' ? 0.6 + Math.random() * 0.7 : 0.5 + Math.random() * 0.6,
       size: (kind === 'spark' ? 1.5 + Math.random() * 1.5 : 2.5 + Math.random() * 4.5) * cs / 56, color, rot: Math.random() * TAU, kind });
   }
-  if (particles.length > 700) particles.splice(0, particles.length - 700);
+  if (particles.length > 380) particles.splice(0, particles.length - 380);
 }
 function kick(amount) { punch = Math.max(punch, amount); }
 function lineSparks(dir, r, c, color) {
@@ -865,28 +870,56 @@ function drawBackground() {
 
 function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
 
-function drawBoard() {
-  // board glow backplate
-  ctx.save();
-  ctx.shadowColor = 'rgba(170,60,255,0.6)'; ctx.shadowBlur = 30;
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    if (!grid[r][c].exists) continue;
-    ctx.fillStyle = 'rgba(20,8,44,0.7)';
-    ctx.fillRect(ox + c * cs, oy + r * cs, cs, cs);
+let glowCanvas = null, glowKey = '';
+function drawBoardGlow() {
+  // the purple glow backplate is expensive (shadowBlur on every cell), so it is rendered once and cached
+  let key = [W, H, dpr, cs, ox, oy].join();
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) key += grid[r][c].exists ? '1' : '0';
+  if (key !== glowKey) {
+    glowKey = key;
+    if (!glowCanvas) glowCanvas = document.createElement('canvas');
+    glowCanvas.width = Math.max(1, Math.round(W * dpr)); glowCanvas.height = Math.max(1, Math.round(H * dpr));
+    const g = glowCanvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.shadowColor = 'rgba(170,60,255,0.6)'; g.shadowBlur = 30; g.fillStyle = 'rgba(20,8,44,0.7)';
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (grid[r][c].exists) g.fillRect(ox + c * cs, oy + r * cs, cs, cs);
   }
-  ctx.restore();
+  ctx.drawImage(glowCanvas, 0, 0, W, H);
+}
+
+function drawFrost(layers, x, y) {
+  const p = 2, w = cs - 4, rad = cs * 0.12;
+  if (layers >= 2) {
+    // THICK ice: deep blue, near-opaque, double frame, sheen
+    const g = ctx.createLinearGradient(x, y, x + cs, y + cs);
+    g.addColorStop(0, 'rgba(150,215,255,0.78)'); g.addColorStop(1, 'rgba(30,110,220,0.78)');
+    ctx.fillStyle = g; roundRect(ctx, x + p, y + p, w, w, rad); ctx.fill();
+    ctx.strokeStyle = 'rgba(235,252,255,0.98)'; ctx.lineWidth = 3.5; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.5;
+    roundRect(ctx, x + cs * 0.15, y + cs * 0.15, cs * 0.7, cs * 0.7, rad * 0.6); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath();
+    ctx.moveTo(x + cs * 0.2, y + cs * 0.2); ctx.lineTo(x + cs * 0.6, y + cs * 0.2); ctx.lineTo(x + cs * 0.2, y + cs * 0.6); ctx.closePath(); ctx.fill();
+  } else {
+    // THIN, CRACKED ice: pale, translucent, dashed outline, heavy cracks
+    const g = ctx.createLinearGradient(x, y, x + cs, y + cs);
+    g.addColorStop(0, 'rgba(210,248,255,0.30)'); g.addColorStop(1, 'rgba(120,200,240,0.22)');
+    ctx.fillStyle = g; roundRect(ctx, x + p, y + p, w, w, rad); ctx.fill();
+    ctx.save(); ctx.setLineDash([cs * 0.14, cs * 0.08]); ctx.strokeStyle = 'rgba(230,255,255,0.8)'; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore();
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + cs * 0.12, y + cs * 0.28); ctx.lineTo(x + cs * 0.4, y + cs * 0.48); ctx.lineTo(x + cs * 0.34, y + cs * 0.88);
+    ctx.moveTo(x + cs * 0.4, y + cs * 0.48); ctx.lineTo(x + cs * 0.88, y + cs * 0.4); ctx.lineTo(x + cs * 0.78, y + cs * 0.12);
+    ctx.moveTo(x + cs * 0.62, y + cs * 0.44); ctx.lineTo(x + cs * 0.7, y + cs * 0.88);
+    ctx.stroke(); ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
+  }
+}
+
+function drawBoard() {
+  drawBoardGlow();
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const cell = grid[r][c]; if (!cell.exists) continue;
     const x = ox + c * cs, y = oy + r * cs;
     if (tiles.length) ctx.drawImage(tiles[(r + c) % 2], x, y, cs, cs);
-    if (cell.ice) {
-      const a = cell.ice === 2 ? 0.55 : 0.32;
-      const g = ctx.createLinearGradient(x, y, x + cs, y + cs);
-      g.addColorStop(0, `rgba(200,250,255,${a + 0.15})`); g.addColorStop(1, `rgba(60,170,230,${a})`);
-      ctx.fillStyle = g; roundRect(ctx, x + 2, y + 2, cs - 4, cs - 4, cs * 0.12); ctx.fill();
-      ctx.strokeStyle = `rgba(220,255,255,${0.5 + 0.2 * cell.ice})`; ctx.lineWidth = cell.ice === 2 ? 2.5 : 1.2; ctx.stroke();
-      if (cell.ice === 1) { ctx.beginPath(); ctx.moveTo(x + cs * 0.2, y + cs * 0.3); ctx.lineTo(x + cs * 0.45, y + cs * 0.5); ctx.lineTo(x + cs * 0.4, y + cs * 0.8); ctx.moveTo(x + cs * 0.45, y + cs * 0.5); ctx.lineTo(x + cs * 0.8, y + cs * 0.45); ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.stroke(); }
-    }
+    if (cell.ice) drawFrost(cell.ice, x, y);
     if (cell.block) drawBlock(cell.block, x, y, r, c);
   }
 }
@@ -1006,7 +1039,6 @@ function drawFx() {
     const k = f.t / f.life, a = 1 - k;
     if (f.type === 'beam') {
       const w = cs * (f.wide ? 1.1 : 0.8) * (1 - k * 0.7);
-      ctx.shadowColor = f.color; ctx.shadowBlur = 30;
       const g = f.dir === 'h' ? ctx.createLinearGradient(0, oy + (f.r + 0.5) * cs - w / 2, 0, oy + (f.r + 0.5) * cs + w / 2) : ctx.createLinearGradient(ox + (f.c + 0.5) * cs - w / 2, 0, ox + (f.c + 0.5) * cs + w / 2, 0);
       g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, `rgba(255,255,255,${a})`); g.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = g;
@@ -1019,8 +1051,9 @@ function drawFx() {
       if (f.dir === 'h') ctx.fillRect(ox - cs, oy + (f.r + 0.5) * cs - cw / 2, cs * (COLS + 2), cw); else ctx.fillRect(ox + (f.c + 0.5) * cs - cw / 2, oy - cs, cw, cs * (ROWS + 2));
       ctx.globalAlpha = 1;
     } else if (f.type === 'ring') {
-      ctx.strokeStyle = f.color; ctx.globalAlpha = a; ctx.lineWidth = 6 * a + 1; ctx.shadowColor = f.color; ctx.shadowBlur = 25;
-      ctx.beginPath(); ctx.arc(f.x, f.y, f.max * Math.sqrt(k), 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.strokeStyle = f.color; ctx.globalAlpha = a; const rr = f.max * Math.sqrt(k);
+      ctx.lineWidth = 14 * a + 3; ctx.globalAlpha = a * 0.3; ctx.beginPath(); ctx.arc(f.x, f.y, rr, 0, TAU); ctx.stroke();
+      ctx.lineWidth = 6 * a + 1; ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(f.x, f.y, rr, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
     } else if (f.type === 'flashball') {
       const rad = f.max * (0.3 + 0.7 * Math.sqrt(k)), gr = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, rad);
       gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(0.35, f.color.replace('A', String(a * 0.8))); gr.addColorStop(1, 'rgba(0,0,0,0)');
@@ -1029,9 +1062,8 @@ function drawFx() {
       ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.spin * f.t);
       const L = f.max * (0.4 + 0.6 * k), n = f.n || 12;
       for (let i = 0; i < n; i++) {
-        const ang = i * TAU / n, gr = ctx.createLinearGradient(0, 0, Math.cos(ang) * L, Math.sin(ang) * L);
-        gr.addColorStop(0, f.rainbow ? `hsla(${i * 360 / n},100%,70%,${a})` : `rgba(255,240,200,${a * 0.9})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(0, 0);
+        const ang = i * TAU / n;
+        ctx.fillStyle = f.rainbow ? `hsla(${i * 360 / n},100%,70%,${a * 0.6})` : `rgba(255,240,200,${a * 0.55})`; ctx.beginPath(); ctx.moveTo(0, 0);
         ctx.lineTo(Math.cos(ang - 0.07) * L, Math.sin(ang - 0.07) * L); ctx.lineTo(Math.cos(ang + 0.07) * L, Math.sin(ang + 0.07) * L); ctx.closePath(); ctx.fill();
       }
       ctx.restore();
@@ -1051,8 +1083,8 @@ function drawFx() {
       continue;
     }
     // soft glow halo + bright core
-    ctx.globalAlpha = a * 0.35; ctx.fillStyle = p.color;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (p.kind === 'ember' ? 2.6 : 1.9), 0, TAU); ctx.fill();
+    ctx.fillStyle = p.color;
+    if (particles.length < 160) { ctx.globalAlpha = a * 0.35; ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (p.kind === 'ember' ? 2.6 : 1.9), 0, TAU); ctx.fill(); }
     ctx.globalAlpha = a; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot + p.life * 8);
     if (p.kind === 'ember') { ctx.fillStyle = '#fff4c0'; ctx.beginPath(); ctx.arc(0, 0, p.size * 0.6, 0, TAU); ctx.fill(); }
     else { ctx.beginPath(); ctx.moveTo(0, -p.size * 0.7); ctx.lineTo(p.size * 0.5, 0); ctx.lineTo(0, p.size * 0.7); ctx.lineTo(-p.size * 0.5, 0); ctx.closePath(); ctx.fill(); }
