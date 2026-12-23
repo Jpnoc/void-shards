@@ -1,5 +1,7 @@
 # Downloads
 
+- [VoidShards-1.5.aab](VoidShards-1.5.aab): **version 1.5 (code 6) with Google TEST ads.** Sign it with your upload key, then upload.
+
 - [VoidShards-1.2.aab](VoidShards-1.2.aab): **version 1.2 (code 3)**: bomb and empty-cell fixes, more moves, 3D graphics. Sign it with your upload key, then upload.
 
 - [VoidShards-v1.1-unsigned.aab](VoidShards-v1.1-unsigned.aab): **version 1.1 (code 2) release bundle with real AdMob ads.** Sign it with your upload key, then upload.
