@@ -16,14 +16,22 @@ const Audio2 = (() => {
   function save() { try { localStorage.setItem('vs_audio', JSON.stringify({ music: musicOn, sfx: sfxOn })); } catch (e) {} }
   load();
 
+  // Mono and short: reverb cost grows with impulse length x channels, and a long stereo one
+  // was enough to make phones crackle and overheat during big explosions.
   function makeImpulse(seconds, decay) {
-    const rate = ctx.sampleRate, len = rate * seconds;
-    const buf = ctx.createBuffer(2, len, rate);
-    for (let ch = 0; ch < 2; ch++) {
-      const d = buf.getChannelData(ch);
-      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
-    }
+    const rate = ctx.sampleRate, len = Math.floor(rate * seconds);
+    const buf = ctx.createBuffer(1, len, rate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
     return buf;
+  }
+  // Limit simultaneous sound-effect voices so a huge combo can't overload the audio thread.
+  const MAX_SFX_VOICES = 24;
+  let sfxVoices = 0;
+  function voiceStart(bus, src) {
+    if ((bus || sfxBus) !== sfxBus) return true;
+    if (sfxVoices >= MAX_SFX_VOICES) return false;
+    sfxVoices++; src.onended = () => { sfxVoices--; };
+    return true;
   }
 
   let noiseBuf;
@@ -36,7 +44,7 @@ const Audio2 = (() => {
     comp.threshold.value = -14; comp.ratio.value = 4;
     master = ctx.createGain(); master.gain.value = 0.9;
     master.connect(comp); comp.connect(ctx.destination);
-    reverb = ctx.createConvolver(); reverb.buffer = makeImpulse(3.2, 2.6);
+    reverb = ctx.createConvolver(); reverb.buffer = makeImpulse(1.4, 2.8);
     const revGain = ctx.createGain(); revGain.gain.value = 0.35;
     reverb.connect(revGain); revGain.connect(master);
     sfxBus = ctx.createGain(); sfxBus.gain.value = sfxOn ? 0.8 : 0; sfxBus.connect(master); sfxBus.connect(reverb);
@@ -56,7 +64,9 @@ const Audio2 = (() => {
   }
 
   function tone(freq, t, dur, { type = 'sine', vol = 0.3, attack = 0.005, bus, detune = 0, cutoff = 0, glide = 0 } = {}) {
-    const o = ctx.createOscillator(), g = ctx.createGain();
+    const o = ctx.createOscillator();
+    if (!voiceStart(bus, o)) return;
+    const g = ctx.createGain();
     o.type = type; o.frequency.setValueAtTime(freq, t); o.detune.value = detune;
     if (glide) o.frequency.exponentialRampToValueAtTime(Math.max(20, freq * glide), t + dur);
     env(g, t, attack, vol, dur);
@@ -67,7 +77,9 @@ const Audio2 = (() => {
   }
 
   function noise(t, dur, { vol = 0.3, type = 'bandpass', freq = 1000, q = 1, sweep = 0, bus } = {}) {
-    const s = ctx.createBufferSource(); s.buffer = noiseBuf;
+    const s = ctx.createBufferSource();
+    if (!voiceStart(bus, s)) return;
+    s.buffer = noiseBuf;
     const f = ctx.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
     if (sweep) f.frequency.exponentialRampToValueAtTime(sweep, t + dur);
     const g = ctx.createGain(); env(g, t, 0.005, vol, dur);
@@ -78,7 +90,12 @@ const Audio2 = (() => {
   // A-minor pentatonic ladder for rising cascade chimes
   const LADDER = [57, 60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88, 91];
 
-  const sfx = {
+  const lastPlayed = {};
+  const sfx = new Proxy({}, { get(_, name) {
+    const fn = sfxImpl[name];
+    return (...args) => { const now = performance.now(); if (now - (lastPlayed[name] || 0) < 45) return; lastPlayed[name] = now; fn(...args); };
+  } });
+  const sfxImpl = {
     select() { if (!ctx) return; const t = ctx.currentTime; tone(1320, t, 0.06, { type: 'triangle', vol: 0.12 }); },
     swap() { if (!ctx) return; const t = ctx.currentTime; noise(t, 0.18, { vol: 0.18, freq: 600, sweep: 3200, q: 2 }); },
     invalid() { if (!ctx) return; const t = ctx.currentTime; tone(180, t, 0.18, { type: 'square', vol: 0.12, cutoff: 900 }); tone(140, t + 0.09, 0.2, { type: 'square', vol: 0.12, cutoff: 900 }); },
@@ -157,13 +174,17 @@ const Audio2 = (() => {
     step++;
   }
 
+  // Notes are queued 0.35s ahead so a busy frame can't starve the music. If the timer was held up
+  // anyway, missed steps are skipped instead of being crammed in late (that sounded slowed/distorted).
   function startMusic() {
     if (musicTimer) return;
     nextNoteTime = ctx.currentTime + 0.1;
     musicTimer = setInterval(() => {
       if (!ctx || ctx.state !== 'running') return;
-      while (nextNoteTime < ctx.currentTime + 0.15) { scheduleStep(nextNoteTime); nextNoteTime += STEP; }
-    }, 30);
+      const now = ctx.currentTime;
+      if (nextNoteTime < now - 0.05) { const missed = Math.ceil((now - nextNoteTime) / STEP); step += missed; nextNoteTime += missed * STEP; }
+      while (nextNoteTime < now + 0.35) { scheduleStep(nextNoteTime); nextNoteTime += STEP; }
+    }, 60);
   }
 
   return {
