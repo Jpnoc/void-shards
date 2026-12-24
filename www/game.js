@@ -28,9 +28,12 @@ function saveProgress() { try { localStorage.setItem('vs_progress', JSON.stringi
 let W = 0, H = 0, dpr = 1, cs = 48, ox = 0, oy = 0;
 let sprites = [], tiles = [], nebula = null;
 function resize() {
-  dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  // Rendering above 2x (1.5x on low-end phones) costs a lot of GPU time and heat for detail nobody can see.
+  const lowEnd = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 3;
+  dpr = Math.min(window.devicePixelRatio || 1, lowEnd ? 1.5 : 2);
   W = window.innerWidth; H = window.innerHeight;
-  for (const c of [bgCv, cv]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  bgCv.width = W; bgCv.height = H; // soft background: 1x is enough
   const top = 150, bottom = 86; // bottom leaves room for the booster bar
   cs = Math.floor(Math.min((W - 16) / COLS, (H - top - bottom) / ROWS, 76));
   ox = Math.round((W - cs * COLS) / 2);
@@ -38,6 +41,7 @@ function resize() {
   sprites = COLORS.map((_, i) => makeGemSprite(i, cs * dpr));
   tiles = [makeTileSprite(cs * dpr, false), makeTileSprite(cs * dpr, true)];
   nebula = makeNebula();
+  makeStaticSprites();
 }
 
 // ---------- sprite generation ----------
@@ -764,7 +768,7 @@ function burst(x, y, color, n, speed, kind = 'shard') {
       max: kind === 'spark' ? 0.25 + Math.random() * 0.3 : kind === 'ember' ? 0.6 + Math.random() * 0.7 : 0.5 + Math.random() * 0.6,
       size: (kind === 'spark' ? 1.5 + Math.random() * 1.5 : 2.5 + Math.random() * 4.5) * cs / 56, color, rot: Math.random() * TAU, kind });
   }
-  if (particles.length > 380) particles.splice(0, particles.length - 380);
+  if (particles.length > 220) particles.splice(0, particles.length - 220);
 }
 function kick(amount) { punch = Math.max(punch, amount); }
 function lineSparks(dir, r, c, color) {
@@ -840,114 +844,151 @@ function update(dt) {
   flash = Math.max(0, flash - dt * 2.2);
 }
 
-function drawBackground() {
-  bg.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (nebula) bg.drawImage(nebula, 0, 0, W, H);
-  bg.globalCompositeOperation = 'lighter';
-  for (let i = 0; i < 2; i++) {
-    const x = W * (0.5 + 0.35 * Math.sin(time * 0.07 + i * 3)), y = H * (0.5 + 0.3 * Math.cos(time * 0.05 + i * 2)), R = Math.max(W, H) * 0.6;
-    const g = bg.createRadialGradient(x, y, 0, x, y, R);
-    g.addColorStop(0, i ? 'rgba(40,120,255,0.10)' : 'rgba(255,40,200,0.10)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-    bg.fillStyle = g; bg.fillRect(0, 0, W, H);
+// ---------- rendering ----------
+// Performance rules (phones overheat and stutter otherwise):
+//  * nothing uses shadowBlur, canvas filters or new gradients per frame: glows are pre-rendered sprites
+//  * the static board (tiles, glow, frost, obsidian) is cached and only re-drawn when it changes
+//  * the background canvas is drawn at 1x resolution and refreshed ~12 times a second
+//  * when nothing is animating, frames are drawn at 30fps instead of 60
+let bgBase = null, vignette = null, lastBg = -1, boardCache = null, boardKey = '', bcX = 0, bcY = 0, bcW = 1, bcH = 1;
+let corruptSprite = null, prismSprite = null, beamSprite = null;
+const glowSprites = new Map();
+function glowSprite(color) {
+  let s = glowSprites.get(color); if (s) return s;
+  s = document.createElement('canvas'); s.width = s.height = 128; const g = s.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, color); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); glowSprites.set(color, s); return s;
+}
+function makeStaticSprites() {
+  // soft vertical band used for beams (stretched, never re-created)
+  beamSprite = document.createElement('canvas'); beamSprite.width = 1; beamSprite.height = 64;
+  let g = beamSprite.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 1, 64);
+  // corruption blob with its purple glow baked in
+  const z = Math.ceil(cs * dpr * 1.5); corruptSprite = document.createElement('canvas'); corruptSprite.width = corruptSprite.height = z;
+  g = corruptSprite.getContext('2d'); g.translate(z / 2, z / 2); const u = cs * dpr;
+  g.shadowColor = '#a020ff'; g.shadowBlur = u * 0.3; g.beginPath();
+  for (let i = 0; i <= 24; i++) { const a = i / 24 * TAU, rr = u * (0.4 + 0.06 * Math.sin(a * 5)); i ? g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : g.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+  gr = g.createRadialGradient(0, 0, 0, 0, 0, u * 0.5); gr.addColorStop(0, '#000'); gr.addColorStop(0.6, '#25003d'); gr.addColorStop(1, '#7a00c8');
+  g.fillStyle = gr; g.fill(); g.shadowBlur = 0;
+  g.fillStyle = '#ff2bd6'; for (const sx of [-1, 1]) { g.beginPath(); g.ellipse(sx * u * 0.12, -u * 0.04, u * 0.06, u * 0.04, 0, 0, TAU); g.fill(); }
+  // prism (rainbow) with glow baked in
+  prismSprite = document.createElement('canvas'); prismSprite.width = prismSprite.height = z;
+  g = prismSprite.getContext('2d'); g.translate(z / 2, z / 2); const R = u * 0.38;
+  g.shadowColor = '#fff'; g.shadowBlur = u * 0.25;
+  if (g.createConicGradient) { gr = g.createConicGradient(0, 0, 0); ['#ff3d63', '#ff9a1f', '#ffe03a', '#26f08c', '#3d9bff', '#c35cff', '#ff3d63'].forEach((c, i) => gr.addColorStop(i / 6, c)); } else gr = '#fff';
+  g.fillStyle = gr; g.beginPath(); polygon(g, 12, R, 0); g.closePath(); g.fill(); g.shadowBlur = 0;
+  g.fillStyle = 'rgba(255,255,255,0.85)'; g.beginPath(); polygon(g, 6, R * 0.45, 0); g.closePath(); g.fill();
+  // background base (nebula + two soft colour clouds) and the red danger vignette, both at 1x
+  bgBase = document.createElement('canvas'); bgBase.width = W; bgBase.height = H;
+  g = bgBase.getContext('2d'); if (nebula) g.drawImage(nebula, 0, 0, W, H);
+  g.globalCompositeOperation = 'lighter';
+  for (const [x, y, col] of [[0.25, 0.3, 'rgba(255,40,200,0.10)'], [0.75, 0.7, 'rgba(40,120,255,0.10)']]) {
+    gr = g.createRadialGradient(W * x, H * y, 0, W * x, H * y, Math.max(W, H) * 0.6); gr.addColorStop(0, col); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, W, H);
   }
+  vignette = document.createElement('canvas'); vignette.width = W; vignette.height = H;
+  g = vignette.getContext('2d'); gr = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
+  gr.addColorStop(0, 'rgba(255,0,40,0)'); gr.addColorStop(1, 'rgba(255,0,40,1)'); g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  boardKey = ''; lastBg = -1;
+}
+
+function drawBackground() {
+  if (lastBg >= 0 && time - lastBg < 0.08) return; // ~12fps is plenty for slow twinkles
+  lastBg = time;
+  bg.setTransform(1, 0, 0, 1, 0, 0);
+  if (bgBase) bg.drawImage(bgBase, 0, 0); else { bg.fillStyle = '#05020c'; bg.fillRect(0, 0, W, H); }
   for (const s of stars) {
     const y = ((s.y + time * 0.006 * s.z) % 1) * H;
-    const a = 0.3 + 0.7 * Math.abs(Math.sin(time * 1.3 * s.z + s.p));
-    bg.fillStyle = `rgba(220,210,255,${a * s.z})`;
-    bg.fillRect(s.x * W, y, s.z * 2, s.z * 2);
+    bg.globalAlpha = (0.3 + 0.7 * Math.abs(Math.sin(time * 1.3 * s.z + s.p))) * s.z;
+    bg.fillStyle = '#dcd2ff'; bg.fillRect(s.x * W, y, s.z * 2, s.z * 2);
   }
-  bg.globalCompositeOperation = 'source-over';
-  // danger vignette
+  bg.globalAlpha = 1;
   let danger = 0;
   if (state === 'play' && level) { if (moves <= 5) danger = 1 - moves / 6; forEachGem(g => { if (g.bomb && g.bomb <= 3) danger = Math.max(danger, 1 - g.bomb / 4); }); }
-  if (danger > 0) {
-    const pulse = 0.55 + 0.45 * Math.sin(time * (4 + danger * 6));
-    const g = bg.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
-    g.addColorStop(0, 'rgba(255,0,40,0)'); g.addColorStop(1, `rgba(255,0,40,${0.45 * danger * pulse})`);
-    bg.fillStyle = g; bg.fillRect(0, 0, W, H);
-  }
+  if (danger > 0 && vignette) { bg.globalAlpha = 0.45 * danger * (0.55 + 0.45 * Math.sin(time * (4 + danger * 6))); bg.drawImage(vignette, 0, 0); bg.globalAlpha = 1; }
 }
 
 function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
 
-let glowCanvas = null, glowKey = '';
-function drawBoardGlow() {
-  // the purple glow backplate is expensive (shadowBlur on every cell), so it is rendered once and cached
-  let key = [W, H, dpr, cs, ox, oy].join();
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) key += grid[r][c].exists ? '1' : '0';
-  if (key !== glowKey) {
-    glowKey = key;
-    if (!glowCanvas) glowCanvas = document.createElement('canvas');
-    glowCanvas.width = Math.max(1, Math.round(W * dpr)); glowCanvas.height = Math.max(1, Math.round(H * dpr));
-    const g = glowCanvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.shadowColor = 'rgba(170,60,255,0.6)'; g.shadowBlur = 30; g.fillStyle = 'rgba(20,8,44,0.7)';
-    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (grid[r][c].exists) g.fillRect(ox + c * cs, oy + r * cs, cs, cs);
-  }
-  ctx.drawImage(glowCanvas, 0, 0, W, H);
-}
-
-function drawFrost(layers, x, y) {
+function drawFrost(g, layers, x, y) {
   const p = 2, w = cs - 4, rad = cs * 0.12;
   if (layers >= 2) {
     // THICK ice: deep blue, near-opaque, double frame, sheen
-    const g = ctx.createLinearGradient(x, y, x + cs, y + cs);
-    g.addColorStop(0, 'rgba(150,215,255,0.78)'); g.addColorStop(1, 'rgba(30,110,220,0.78)');
-    ctx.fillStyle = g; roundRect(ctx, x + p, y + p, w, w, rad); ctx.fill();
-    ctx.strokeStyle = 'rgba(235,252,255,0.98)'; ctx.lineWidth = 3.5; ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.5;
-    roundRect(ctx, x + cs * 0.15, y + cs * 0.15, cs * 0.7, cs * 0.7, rad * 0.6); ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath();
-    ctx.moveTo(x + cs * 0.2, y + cs * 0.2); ctx.lineTo(x + cs * 0.6, y + cs * 0.2); ctx.lineTo(x + cs * 0.2, y + cs * 0.6); ctx.closePath(); ctx.fill();
+    const gr = g.createLinearGradient(x, y, x + cs, y + cs);
+    gr.addColorStop(0, 'rgba(150,215,255,0.78)'); gr.addColorStop(1, 'rgba(30,110,220,0.78)');
+    g.fillStyle = gr; roundRect(g, x + p, y + p, w, w, rad); g.fill();
+    g.strokeStyle = 'rgba(235,252,255,0.98)'; g.lineWidth = 3.5; g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,0.75)'; g.lineWidth = 1.5;
+    roundRect(g, x + cs * 0.15, y + cs * 0.15, cs * 0.7, cs * 0.7, rad * 0.6); g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.35)'; g.beginPath();
+    g.moveTo(x + cs * 0.2, y + cs * 0.2); g.lineTo(x + cs * 0.6, y + cs * 0.2); g.lineTo(x + cs * 0.2, y + cs * 0.6); g.closePath(); g.fill();
   } else {
     // THIN, CRACKED ice: pale, translucent, dashed outline, heavy cracks
-    const g = ctx.createLinearGradient(x, y, x + cs, y + cs);
-    g.addColorStop(0, 'rgba(210,248,255,0.30)'); g.addColorStop(1, 'rgba(120,200,240,0.22)');
-    ctx.fillStyle = g; roundRect(ctx, x + p, y + p, w, w, rad); ctx.fill();
-    ctx.save(); ctx.setLineDash([cs * 0.14, cs * 0.08]); ctx.strokeStyle = 'rgba(230,255,255,0.8)'; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore();
-    ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(x + cs * 0.12, y + cs * 0.28); ctx.lineTo(x + cs * 0.4, y + cs * 0.48); ctx.lineTo(x + cs * 0.34, y + cs * 0.88);
-    ctx.moveTo(x + cs * 0.4, y + cs * 0.48); ctx.lineTo(x + cs * 0.88, y + cs * 0.4); ctx.lineTo(x + cs * 0.78, y + cs * 0.12);
-    ctx.moveTo(x + cs * 0.62, y + cs * 0.44); ctx.lineTo(x + cs * 0.7, y + cs * 0.88);
-    ctx.stroke(); ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
+    const gr = g.createLinearGradient(x, y, x + cs, y + cs);
+    gr.addColorStop(0, 'rgba(210,248,255,0.30)'); gr.addColorStop(1, 'rgba(120,200,240,0.22)');
+    g.fillStyle = gr; roundRect(g, x + p, y + p, w, w, rad); g.fill();
+    g.save(); g.setLineDash([cs * 0.14, cs * 0.08]); g.strokeStyle = 'rgba(230,255,255,0.8)'; g.lineWidth = 1.5; g.stroke(); g.restore();
+    g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 2; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(x + cs * 0.12, y + cs * 0.28); g.lineTo(x + cs * 0.4, y + cs * 0.48); g.lineTo(x + cs * 0.34, y + cs * 0.88);
+    g.moveTo(x + cs * 0.4, y + cs * 0.48); g.lineTo(x + cs * 0.88, y + cs * 0.4); g.lineTo(x + cs * 0.78, y + cs * 0.12);
+    g.moveTo(x + cs * 0.62, y + cs * 0.44); g.lineTo(x + cs * 0.7, y + cs * 0.88);
+    g.stroke(); g.lineCap = 'butt'; g.lineJoin = 'miter';
+  }
+}
+
+function drawStone(g, b, x, y) {
+  g.save(); g.translate(x + cs / 2, y + cs / 2);
+  const gr = g.createLinearGradient(-cs / 2, -cs / 2, cs / 2, cs / 2); gr.addColorStop(0, '#5a5670'); gr.addColorStop(1, '#16141f');
+  g.fillStyle = gr; g.shadowColor = 'rgba(0,0,0,0.8)'; g.shadowBlur = 8;
+  g.beginPath(); polygon(g, 6, cs * 0.46, 0.2); g.closePath(); g.fill();
+  g.shadowBlur = 0; g.strokeStyle = '#8f8aa8'; g.lineWidth = 1.5; g.stroke();
+  g.fillStyle = 'rgba(255,255,255,0.12)'; g.beginPath(); polygon(g, 6, cs * 0.25, 0.2, -cs * 0.08); g.closePath(); g.fill();
+  if (b.hp === 1) { g.strokeStyle = 'rgba(255,120,60,0.9)'; g.lineWidth = 2; g.shadowColor = '#ff5a1f'; g.shadowBlur = 8; g.beginPath(); g.moveTo(-cs * 0.3, -cs * 0.2); g.lineTo(-cs * 0.05, 0); g.lineTo(-cs * 0.12, cs * 0.25); g.moveTo(-cs * 0.05, 0); g.lineTo(cs * 0.3, -cs * 0.1); g.stroke(); }
+  g.restore();
+}
+
+function boardStateKey() {
+  let k = W + ',' + H + ',' + dpr + ',' + cs + ',' + ox + ',' + oy + ':';
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const cell = grid[r][c];
+    k += !cell.exists ? '#' : cell.ice + (cell.block && cell.block.type === 'stone' ? 's' + cell.block.hp : '.');
+  }
+  return k;
+}
+function renderBoardCache() {
+  // everything on the board that doesn't move, drawn once per board change (the blurred glow included)
+  // only the board area (plus room for its glow) is cached, so each frame copies as few pixels as possible
+  if (!boardCache) boardCache = document.createElement('canvas');
+  const m = 40; bcX = ox - m; bcY = oy - m; bcW = cs * COLS + m * 2; bcH = cs * ROWS + m * 2;
+  boardCache.width = Math.max(1, Math.round(bcW * dpr)); boardCache.height = Math.max(1, Math.round(bcH * dpr));
+  const g = boardCache.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, -bcX * dpr, -bcY * dpr);
+  g.shadowColor = 'rgba(170,60,255,0.6)'; g.shadowBlur = 30; g.fillStyle = 'rgba(20,8,44,0.7)';
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (grid[r][c].exists) g.fillRect(ox + c * cs, oy + r * cs, cs, cs);
+  g.shadowBlur = 0;
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const cell = grid[r][c]; if (!cell.exists) continue;
+    const x = ox + c * cs, y = oy + r * cs;
+    if (tiles.length) g.drawImage(tiles[(r + c) % 2], x, y, cs, cs);
+    if (cell.ice) drawFrost(g, cell.ice, x, y);
+    if (cell.block && cell.block.type === 'stone') drawStone(g, cell.block, x, y);
   }
 }
 
 function drawBoard() {
-  drawBoardGlow();
+  const key = boardStateKey();
+  if (key !== boardKey) { boardKey = key; renderBoardCache(); }
+  ctx.drawImage(boardCache, bcX, bcY, bcW, bcH);
+  // corruption pulses, so it is drawn live, but from a pre-rendered sprite
+  const z = cs * 1.5;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    const cell = grid[r][c]; if (!cell.exists) continue;
-    const x = ox + c * cs, y = oy + r * cs;
-    if (tiles.length) ctx.drawImage(tiles[(r + c) % 2], x, y, cs, cs);
-    if (cell.ice) drawFrost(cell.ice, x, y);
-    if (cell.block) drawBlock(cell.block, x, y, r, c);
-  }
-}
-
-function drawBlock(b, x, y, r, c) {
-  const cx = x + cs / 2, cy = y + cs / 2;
-  if (b.type === 'stone') {
-    ctx.save();
-    const g = ctx.createLinearGradient(x, y, x + cs, y + cs); g.addColorStop(0, '#5a5670'); g.addColorStop(1, '#16141f');
-    ctx.fillStyle = g; ctx.shadowColor = 'rgba(0,0,0,0.8)'; ctx.shadowBlur = 8;
-    ctx.beginPath(); polygon(ctx, 6, cs * 0.46, 0.2); ctx.closePath();
-    ctx.translate(cx, cy); ctx.beginPath(); polygon(ctx, 6, cs * 0.46, 0.2); ctx.closePath(); ctx.fill();
-    ctx.shadowBlur = 0; ctx.strokeStyle = '#8f8aa8'; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.beginPath(); polygon(ctx, 6, cs * 0.25, 0.2, -cs * 0.08); ctx.closePath(); ctx.fill();
-    if (b.hp === 1) { ctx.strokeStyle = 'rgba(255,120,60,0.9)'; ctx.lineWidth = 2; ctx.shadowColor = '#ff5a1f'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.moveTo(-cs * 0.3, -cs * 0.2); ctx.lineTo(-cs * 0.05, 0); ctx.lineTo(-cs * 0.12, cs * 0.25); ctx.moveTo(-cs * 0.05, 0); ctx.lineTo(cs * 0.3, -cs * 0.1); ctx.stroke(); }
-    ctx.restore();
-  } else if (b.type === 'corrupt') {
+    const b = grid[r][c].block; if (!b || b.type !== 'corrupt') continue;
     b.grow = Math.min(1, (b.grow ?? 1) + 0.04);
-    const pulse = 1 + 0.06 * Math.sin(time * 3 + r + c);
-    ctx.save(); ctx.translate(cx, cy); ctx.scale(b.grow * pulse, b.grow * pulse);
-    ctx.shadowColor = '#a020ff'; ctx.shadowBlur = 18;
-    ctx.beginPath();
-    for (let i = 0; i <= 24; i++) { const a = i / 24 * TAU; const rr = cs * (0.4 + 0.07 * Math.sin(a * 5 + time * 2 + r * 3 + c)); const px = Math.cos(a) * rr, py = Math.sin(a) * rr; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
-    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, cs * 0.5); g.addColorStop(0, '#000'); g.addColorStop(0.6, '#25003d'); g.addColorStop(1, '#7a00c8');
-    ctx.fillStyle = g; ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = '#ff2bd6'; for (const s of [-1, 1]) { ctx.beginPath(); ctx.ellipse(s * cs * 0.12, -cs * 0.04, cs * 0.06, cs * 0.03 + cs * 0.02 * Math.abs(Math.sin(time * 1.7 + c)), 0, 0, TAU); ctx.fill(); }
-    ctx.restore();
+    const s = b.grow * (1 + 0.06 * Math.sin(time * 3 + r + c)), d = z * s;
+    ctx.drawImage(corruptSprite, ox + (c + 0.5) * cs - d / 2, oy + (r + 0.5) * cs - d / 2, d, d);
   }
 }
 
@@ -961,16 +1002,14 @@ function drawGem(g, alpha = 1, extraScale = 1) {
   if (isSel) s *= 1.12 + 0.05 * Math.sin(time * 10);
   if (isHint) s *= 1 + 0.1 * Math.abs(Math.sin(time * 5));
   ctx.save(); ctx.globalAlpha = alpha; ctx.translate(x, y);
-  if (isSel) { ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 2; ctx.shadowColor = '#fff'; ctx.shadowBlur = 12; roundRect(ctx, -cs * 0.47, -cs * 0.47, cs * 0.94, cs * 0.94, cs * 0.15); ctx.stroke(); ctx.shadowBlur = 0; }
+  if (isSel) {
+    roundRect(ctx, -cs * 0.47, -cs * 0.47, cs * 0.94, cs * 0.94, cs * 0.15);
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 6; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2; ctx.stroke();
+  }
   if (g.special === 'prism') {
-    ctx.rotate(time * 1.5);
-    const R = cs * 0.38 * s;
-    ctx.shadowColor = '#fff'; ctx.shadowBlur = 20;
-    let grad;
-    if (ctx.createConicGradient) { grad = ctx.createConicGradient(0, 0, 0); ['#ff3d63', '#ff9a1f', '#ffe03a', '#26f08c', '#3d9bff', '#c35cff', '#ff3d63'].forEach((c, i) => grad.addColorStop(i / 6, c)); }
-    else grad = '#fff';
-    ctx.fillStyle = grad; ctx.beginPath(); polygon(ctx, 12, R, 0); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.beginPath(); polygon(ctx, 6, R * 0.45, time); ctx.closePath(); ctx.fill();
+    ctx.rotate(time * 1.5); const S = cs * 1.5 * s;
+    ctx.drawImage(prismSprite, -S / 2, -S / 2, S, S);
     ctx.restore(); return;
   }
   const sp = sprites[g.color], S = cs * 1.6 * s;
@@ -1009,14 +1048,14 @@ function drawGem(g, alpha = 1, extraScale = 1) {
     const R = cs * 0.47, a0 = -Math.PI / 2, a1 = a0 + TAU * frac;
     ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(30,0,10,0.6)'; ctx.lineWidth = cs * 0.09; ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.stroke();
-    ctx.strokeStyle = urgent ? `rgb(255,${40 + 60 * pulse},70)` : '#ff8a2a'; ctx.lineWidth = cs * 0.06;
-    ctx.shadowColor = '#ff3040'; ctx.shadowBlur = urgent ? 22 * pulse + 6 : 10;
-    ctx.beginPath(); ctx.arc(0, 0, R, a0, a1); ctx.stroke();
-    ctx.shadowBlur = 0; ctx.lineCap = 'butt';
+    ctx.beginPath(); ctx.arc(0, 0, R, a0, a1);
+    ctx.strokeStyle = urgent ? `rgba(255,50,70,${0.25 + 0.3 * pulse})` : 'rgba(255,90,40,0.25)'; ctx.lineWidth = cs * 0.15; ctx.stroke(); // glow
+    ctx.strokeStyle = urgent ? `rgb(255,${40 + 60 * pulse},70)` : '#ff8a2a'; ctx.lineWidth = cs * 0.06; ctx.stroke();
+    ctx.lineCap = 'butt';
     const sxp = Math.cos(a1) * R, syp = Math.sin(a1) * R; // burning fuse tip
     ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(255,${200 + 55 * pulse},120,0.95)`;
     ctx.beginPath(); ctx.arc(sxp, syp, cs * (0.05 + 0.03 * pulse), 0, TAU); ctx.fill(); ctx.globalCompositeOperation = 'source-over';
-    if (Math.random() < 0.3) particles.push({ x: x + sxp, y: y + syp, vx: (Math.random() - 0.5) * 60, vy: -Math.random() * 60, life: 0, max: 0.35, size: cs * 0.05, color: '#ffb347', kind: 'ember', rot: 0 });
+    if (particles.length < 120 && Math.random() < 0.12) particles.push({ x: x + sxp, y: y + syp, vx: (Math.random() - 0.5) * 60, vy: -Math.random() * 60, life: 0, max: 0.35, size: cs * 0.05, color: '#ffb347', kind: 'ember', rot: 0 });
     const bx = cs * 0.3, by = cs * 0.3, br = cs * 0.19 * (urgent ? 1 + 0.12 * pulse : 1);
     ctx.fillStyle = '#14040c'; ctx.beginPath(); ctx.arc(bx, by, br, 0, TAU); ctx.fill();
     ctx.lineWidth = 2; ctx.strokeStyle = urgent ? '#ff3a55' : '#ff8a2a'; ctx.stroke();
@@ -1024,9 +1063,12 @@ function drawGem(g, alpha = 1, extraScale = 1) {
     ctx.fillText(g.bomb, bx, by + cs * 0.01);
   }
   if (g.locked) {
-    ctx.strokeStyle = '#b8b6c8'; ctx.lineWidth = cs * 0.06; ctx.shadowColor = '#000'; ctx.shadowBlur = 4;
-    for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(-cs * 0.45, d * -cs * 0.45); ctx.lineTo(cs * 0.45, d * cs * 0.45); ctx.stroke(); }
-    ctx.shadowBlur = 0; ctx.fillStyle = '#d8d6e6';
+    ctx.lineCap = 'round';
+    for (const [col, w] of [['rgba(0,0,0,0.5)', cs * 0.1], ['#b8b6c8', cs * 0.06]]) {
+      ctx.strokeStyle = col; ctx.lineWidth = w;
+      for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(-cs * 0.45, d * -cs * 0.45); ctx.lineTo(cs * 0.45, d * cs * 0.45); ctx.stroke(); }
+    }
+    ctx.lineCap = 'butt'; ctx.fillStyle = '#d8d6e6';
     for (const d of [-1, 1]) for (const t of [-0.25, 0.25]) { ctx.beginPath(); ctx.ellipse(t * cs, d * t * cs, cs * 0.07, cs * 0.045, d * Math.PI / 4, 0, TAU); ctx.fill(); }
   }
   ctx.restore();
@@ -1038,29 +1080,25 @@ function drawFx() {
     if (f.t < 0) continue;
     const k = f.t / f.life, a = 1 - k;
     if (f.type === 'beam') {
-      const w = cs * (f.wide ? 1.1 : 0.8) * (1 - k * 0.7);
-      const g = f.dir === 'h' ? ctx.createLinearGradient(0, oy + (f.r + 0.5) * cs - w / 2, 0, oy + (f.r + 0.5) * cs + w / 2) : ctx.createLinearGradient(ox + (f.c + 0.5) * cs - w / 2, 0, ox + (f.c + 0.5) * cs + w / 2, 0);
-      g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, `rgba(255,255,255,${a})`); g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      if (f.dir === 'h') ctx.fillRect(ox - cs, oy + (f.r + 0.5) * cs - w / 2, cs * (COLS + 2), w);
-      else ctx.fillRect(ox + (f.c + 0.5) * cs - w / 2, oy - cs, w, cs * (ROWS + 2));
-      // coloured halo + white-hot core
-      ctx.globalAlpha = a * 0.6; ctx.fillStyle = f.color; const hw = w * 1.8;
-      if (f.dir === 'h') ctx.fillRect(ox - cs, oy + (f.r + 0.5) * cs - hw / 2, cs * (COLS + 2), hw); else ctx.fillRect(ox + (f.c + 0.5) * cs - hw / 2, oy - cs, hw, cs * (ROWS + 2));
-      ctx.globalAlpha = a; ctx.fillStyle = '#ffffff'; const cw = Math.max(2, w * 0.16);
-      if (f.dir === 'h') ctx.fillRect(ox - cs, oy + (f.r + 0.5) * cs - cw / 2, cs * (COLS + 2), cw); else ctx.fillRect(ox + (f.c + 0.5) * cs - cw / 2, oy - cs, cw, cs * (ROWS + 2));
+      const w = cs * (f.wide ? 1.1 : 0.8) * (1 - k * 0.7), hw = w * 1.6, cw = Math.max(2, w * 0.16);
+      const H2 = f.dir === 'h', mid = H2 ? oy + (f.r + 0.5) * cs : ox + (f.c + 0.5) * cs;
+      const band = (thick) => H2 ? [ox - cs, mid - thick / 2, cs * (COLS + 2), thick] : [mid - thick / 2, oy - cs, thick, cs * (ROWS + 2)];
+      ctx.globalAlpha = a * 0.45; ctx.fillStyle = f.color; ctx.fillRect(...band(hw));         // coloured halo
+      ctx.globalAlpha = a;
+      if (H2) ctx.drawImage(beamSprite, ...band(w));                                           // soft white band
+      else { ctx.save(); ctx.translate(mid, oy - cs); ctx.rotate(-Math.PI / 2); ctx.drawImage(beamSprite, -cs * (ROWS + 2), -w / 2, cs * (ROWS + 2), w); ctx.restore(); }
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(...band(cw));                                    // white-hot core
       ctx.globalAlpha = 1;
     } else if (f.type === 'ring') {
-      ctx.strokeStyle = f.color; ctx.globalAlpha = a; const rr = f.max * Math.sqrt(k);
+      ctx.strokeStyle = f.color; const rr = f.max * Math.sqrt(k);
       ctx.lineWidth = 14 * a + 3; ctx.globalAlpha = a * 0.3; ctx.beginPath(); ctx.arc(f.x, f.y, rr, 0, TAU); ctx.stroke();
-      ctx.lineWidth = 6 * a + 1; ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(f.x, f.y, rr, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.lineWidth = 6 * a + 1; ctx.globalAlpha = a; ctx.stroke(); ctx.globalAlpha = 1;
     } else if (f.type === 'flashball') {
-      const rad = f.max * (0.3 + 0.7 * Math.sqrt(k)), gr = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, rad);
-      gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(0.35, f.color.replace('A', String(a * 0.8))); gr.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(f.x, f.y, rad, 0, TAU); ctx.fill();
+      const rad = f.max * (0.3 + 0.7 * Math.sqrt(k));
+      ctx.globalAlpha = a; ctx.drawImage(glowSprite(f.color.replace('A', '0.8')), f.x - rad, f.y - rad, rad * 2, rad * 2); ctx.globalAlpha = 1;
     } else if (f.type === 'rays') {
       ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.spin * f.t);
-      const L = f.max * (0.4 + 0.6 * k), n = f.n || 12;
+      const L = f.max * (0.4 + 0.6 * k), n = Math.min(f.n || 12, 12);
       for (let i = 0; i < n; i++) {
         const ang = i * TAU / n;
         ctx.fillStyle = f.rainbow ? `hsla(${i * 360 / n},100%,70%,${a * 0.6})` : `rgba(255,240,200,${a * 0.55})`; ctx.beginPath(); ctx.moveTo(0, 0);
@@ -1068,27 +1106,23 @@ function drawFx() {
       }
       ctx.restore();
     } else if (f.type === 'bolt' || f.type === 'tendril') {
-      ctx.strokeStyle = f.type === 'bolt' ? (f.hue !== undefined ? `hsla(${f.hue},100%,75%,${a})` : `rgba(255,255,255,${a})`) : `rgba(190,60,255,${a})`; ctx.lineWidth = f.type === 'bolt' ? 3 : 4; ctx.shadowColor = f.type === 'bolt' ? '#9ff' : '#a020ff'; ctx.shadowBlur = 14;
       ctx.beginPath(); ctx.moveTo(f.x1, f.y1);
       const n = 6; for (let i = 1; i < n; i++) { const t = i / n; ctx.lineTo(f.x1 + (f.x2 - f.x1) * t + (Math.random() - 0.5) * cs * 0.4, f.y1 + (f.y2 - f.y1) * t + (Math.random() - 0.5) * cs * 0.4); }
-      ctx.lineTo(f.x2, f.y2); ctx.stroke();
+      ctx.lineTo(f.x2, f.y2);
+      const col = f.type === 'bolt' ? (f.hue !== undefined ? `hsla(${f.hue},100%,75%,` : 'rgba(255,255,255,') : 'rgba(190,60,255,';
+      ctx.strokeStyle = col + (a * 0.3) + ')'; ctx.lineWidth = f.type === 'bolt' ? 8 : 10; ctx.stroke(); // glow
+      ctx.strokeStyle = col + a + ')'; ctx.lineWidth = f.type === 'bolt' ? 3 : 4; ctx.stroke();
     }
   }
-  ctx.shadowBlur = 0;
   for (const p of particles) {
-    const a = 1 - p.life / p.max;
+    ctx.globalAlpha = 1 - p.life / p.max;
     if (p.kind === 'spark') {
-      ctx.globalAlpha = a; ctx.strokeStyle = p.color; ctx.lineWidth = p.size;
+      ctx.strokeStyle = p.color; ctx.lineWidth = p.size;
       ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.04, p.y - p.vy * 0.04); ctx.stroke();
-      continue;
+    } else {
+      const z = p.kind === 'ember' ? p.size * 1.3 : p.size;
+      ctx.fillStyle = p.kind === 'ember' ? '#ffd890' : p.color; ctx.fillRect(p.x - z / 2, p.y - z / 2, z, z);
     }
-    // soft glow halo + bright core
-    ctx.fillStyle = p.color;
-    if (particles.length < 160) { ctx.globalAlpha = a * 0.35; ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (p.kind === 'ember' ? 2.6 : 1.9), 0, TAU); ctx.fill(); }
-    ctx.globalAlpha = a; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot + p.life * 8);
-    if (p.kind === 'ember') { ctx.fillStyle = '#fff4c0'; ctx.beginPath(); ctx.arc(0, 0, p.size * 0.6, 0, TAU); ctx.fill(); }
-    else { ctx.beginPath(); ctx.moveTo(0, -p.size * 0.7); ctx.lineTo(p.size * 0.5, 0); ctx.lineTo(0, p.size * 0.7); ctx.lineTo(-p.size * 0.5, 0); ctx.closePath(); ctx.fill(); }
-    ctx.restore();
   }
   ctx.globalAlpha = 1; ctx.restore();
   for (const t of texts) {
@@ -1096,8 +1130,8 @@ function drawFx() {
     const sc = t.big ? (k < 0.15 ? 0.5 + k / 0.15 * 0.7 : 1.2 - Math.min(0.2, (k - 0.15))) : 1;
     ctx.save(); ctx.globalAlpha = a; ctx.translate(t.x, t.y - (t.big ? 0 : k * cs * 0.8)); ctx.scale(sc, sc);
     ctx.font = `900 ${t.size}px "Trebuchet MS", system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(20,0,40,0.9)'; ctx.strokeText(t.text, 0, 0);
-    ctx.shadowColor = t.color; ctx.shadowBlur = 18; ctx.fillStyle = t.color; ctx.fillText(t.text, 0, 0);
+    ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(20,0,40,0.9)'; ctx.strokeText(t.text, 0, 0);
+    ctx.fillStyle = t.color; ctx.fillText(t.text, 0, 0);
     ctx.restore();
   }
 }
@@ -1120,11 +1154,15 @@ function render() {
   if (flash > 0) { ctx.fillStyle = `rgba(${flashColor},${flash * 0.5})`; ctx.fillRect(0, 0, W, H); if (flash < 0.05) flashColor = '255,240,255'; }
 }
 
-let last = performance.now();
+// something on screen is moving fast: draw every frame; otherwise every other frame (30fps)
+function animating() {
+  return busy || fx.length > 0 || particles.length > 0 || dying.length > 0 || texts.length > 0 || shake > 0 || punch > 0 || flash > 0 || settleWaiters.length > 0 || !!selected;
+}
+let last = performance.now(), frameN = 0;
 function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (state !== 'paused') update(dt);
-  render();
+  if (animating() || (++frameN & 1) === 0) render();
   requestAnimationFrame(loop);
 }
 
