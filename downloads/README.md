@@ -1,5 +1,7 @@
 # Downloads
 
+- [VoidShards-1.6.aab](VoidShards-1.6.aab): **version 1.6 (code 7)**: smooth performance fix (no stutter, no audio distortion, less heat) + Google TEST ads. Sign it with your upload key, then upload.
+
 - [VoidShards-1.5.aab](VoidShards-1.5.aab): **version 1.5 (code 6) with Google TEST ads.** Sign it with your upload key, then upload.
 
 - [VoidShards-1.2.aab](VoidShards-1.2.aab): **version 1.2 (code 3)**: bomb and empty-cell fixes, more moves, 3D graphics. Sign it with your upload key, then upload.
