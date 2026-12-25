@@ -4,6 +4,8 @@
   "private": true,
   "description": "Void Shards - a dark, challenging match-3 puzzle game for Android",
   "scripts": {
+    "test": "node --test --test-reporter=spec \"test/*.test.js\"",
+    "sim": "node test/sim/report.js",
     "serve": "npx http-server www -p 8080 -c-1",
     "vendor": "cp node_modules/@capacitor/core/dist/capacitor.js www/capacitor.js",
     "sync": "npm run vendor && npx cap sync android",
@@ -19,6 +21,7 @@
   },
   "devDependencies": {
     "@capacitor/assets": "4.0.0",
-    "@capacitor/cli": "8.6.2"
+    "@capacitor/cli": "8.6.2",
+    "playwright-core": "1.63.0"
   }
 }
