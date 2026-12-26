@@ -54,6 +54,7 @@ To put the policy online for free with GitHub Pages:
 ```
 www/            the game (index.html, game.js, audio.js, levels.js, style.css)
 assets/         source icon and splash (1024px / 2732px)
+test/           automated tests
 android/        Capacitor Android project (targetSdk 36)
 capacitor.config.json
 ```
@@ -67,6 +68,21 @@ npx http-server www -p 8080 -c-1
 ```
 
 Open http://localhost:8080. Use your browser's device toolbar to get a phone-shaped view.
+
+## Test
+
+Requirements: Node 22+, and Chrome or Edge. Run `npm install` once first.
+
+```bash
+pnpm test        # or: npm test (about a minute and a half)
+```
+
+- **Simulated play** (`test/levels.test.js`): a bot plays every level 60 to 200 times. It fails if a game crashes, freezes or leaves empty cells, or if a level has become clearly easier or harder than the win rate listed at the top of the file.
+- **Real browser** (`test/browser.test.js`): plays a few moves on every level in Chrome or Edge, and fails on any error, blank board or missing score.
+
+After changing a level's difficulty on purpose, measure its new win rate with `npm run sim -- 16 400` (level, games) and update the number in `test/levels.test.js`. The bot uses no boosters, so players win more often than it does.
+
+The tests don't cover real ads, or heat, stutter and sound quality on a phone. Check those on a device.
 
 ## Build for Android
 
