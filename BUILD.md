@@ -9,4 +9,4 @@
    in Play Console -> Testing -> Internal testing -> Create new release.
 
 Every upload needs a higher `versionCode` in `android/app/build.gradle`
-(currently 5, version name 1.4).
+(currently 8, version name 1.7).

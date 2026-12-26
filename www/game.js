@@ -26,7 +26,7 @@ function saveProgress() { try { localStorage.setItem('vs_progress', JSON.stringi
 
 // ---------- layout ----------
 let W = 0, H = 0, dpr = 1, cs = 48, ox = 0, oy = 0;
-let sprites = [], tiles = [], nebula = null;
+let sprites = [], tiles = [], nebula = null, crystals = {};
 function resize() {
   // Rendering above 2x (1.5x on low-end phones) costs a lot of GPU time and heat for detail nobody can see.
   const lowEnd = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 3;
@@ -39,6 +39,7 @@ function resize() {
   ox = Math.round((W - cs * COLS) / 2);
   oy = Math.round(top + Math.max(0, (H - top - bottom - cs * ROWS) / 2));
   sprites = COLORS.map((_, i) => makeGemSprite(i, cs * dpr));
+  startCutting(cs * dpr);
   tiles = [makeTileSprite(cs * dpr, false), makeTileSprite(cs * dpr, true)];
   nebula = makeNebula();
   makeStaticSprites();
@@ -101,12 +102,196 @@ function makeGemSprite(i, size) {
   // specular highlight + star glint
   g.save(); path(); g.clip();
   const hl = g.createRadialGradient(-R * 0.35, -R * 0.45, 0, -R * 0.35, -R * 0.45, R * 0.55); hl.addColorStop(0, 'rgba(255,255,255,0.75)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = hl; g.fillRect(-R * 1.2, -R * 1.2, R * 2.4, R * 2.4); g.restore();
+  g.fillStyle = hl; g.fillRect(-R * 1.8, -R * 1.8, R * 2.4, R * 2.4); g.restore();
   g.fillStyle = '#fff'; g.beginPath();
   for (let k = 0; k < 8; k++) { const a = k * TAU / 8, r = k % 2 ? R * 0.04 : R * 0.2; g.lineTo(-R * 0.36 + Math.cos(a) * r, -R * 0.42 + Math.sin(a) * r); }
   g.fill();
   return c;
 }
+
+// ---------- 3D crystals ----------
+// Every gem type is a real 3D cut stone. Each is ray traced once per screen size (light enters, bounces between the back
+// facets and finds its way out), then drawn as a plain image. The simpler makeGemSprite() gems stand in until that is done.
+//  ramp:  traced brightness is mapped onto these, from the gem's darkest depths to a white-hot flash
+//  shard: colours of its splinters       glass / glint: where the window reflection and the star sit on its face
+const CRYSTALS = [
+  { cut: () => [polygonCut(shapePoints(0, 1), { table: 0.24 })], ior: 1.77, ramp: ['#38000f', '#a80026', '#ff2450', '#ff8fa2', '#ffffff'], shard: ['#ffffff', '#ff9db0', '#e8103c'], glass: [-0.36, -0.55], glint: [-0.24, -0.42] },
+  { cut: () => [polygonCut(shapePoints(1, 1), { table: 0.30 })], ior: 1.70, ramp: ['#421500', '#b84600', '#ff8a10', '#ffc672', '#ffffff'], shard: ['#ffffff', '#ffc88a', '#f07800'], glass: [-0.42, -0.60], glint: [-0.40, -0.46] },
+  { cut: starCut, ior: 1.70, ramp: ['#5c3c00', '#c48c00', '#ffd61a', '#fff19a', '#ffffff'], shard: ['#ffffff', '#fff0a0', '#f0b800'], glass: [-0.30, -0.42], glint: [-0.16, -0.36] },
+  { cut: () => [polygonCut(shapePoints(3, 1), { table: 0.30, step: true })], ior: 1.65, ramp: ['#003820', '#009458', '#1cec8a', '#90ffcc', '#ffffff'], shard: ['#ffffff', '#9affd0', '#00b865'], glass: [-0.42, -0.60], glint: [-0.42, -0.50] },
+  { cut: () => [brilliantCut()], scale: 0.98, ior: 1.77, ramp: ['#020a3c', '#0a2fb4', '#1a6dff', '#5cbcff', '#ffffff'], shard: ['#ffffff', '#8fd0ff', '#1f6dff'], glass: [-0.42, -0.62], glint: [-0.42, -0.50] },
+  { cut: () => [polygonCut(shapePoints(5, 1), { table: 0.24 })], ior: 1.70, ramp: ['#1e0438', '#6410b4', '#b246ff', '#dea4ff', '#ffffff'], shard: ['#ffffff', '#e0b0ff', '#9a28f0'], glass: [-0.32, -0.22], glint: [-0.24, -0.16] },
+];
+const CRYSTAL_DIE = 0.42, CRYSTAL_PIECES = 8, RAD = Math.PI / 180;
+// Effects use their own random numbers, so prettier effects can never change how a board plays out.
+let fxSeed = 1;
+function fxRand() { fxSeed = (Math.imul(fxSeed, 1664525) + 1013904223) >>> 0; return fxSeed / 4294967296; }
+
+// A stone is a list of flat facets [nx, ny, nz, distance]; it is everything behind all of them. z points at the player.
+// facet(): faces direction angle, tipped by slope (0 = facing the player, 90 = side, 180 = facing away), passing through
+// the point at distance r from the middle in that direction and height h.
+function facet(planes, angle, slope, r, h) {
+  const TILT = 0.2, s = slope * RAD, x = Math.sin(s) * Math.cos(angle), y = Math.sin(s) * Math.sin(angle), z = Math.cos(s);
+  planes.push([x, y * Math.cos(TILT) - z * Math.sin(TILT), y * Math.sin(TILT) + z * Math.cos(TILT), r * Math.sin(s) + h * Math.cos(s)]); // leaned back a little so it reads as 3D
+}
+function brilliantCut() { // round
+  const planes = []; facet(planes, 0, 0, 0, 0.36);
+  for (let i = 0; i < 8; i++) {
+    const a = i * TAU / 8 + TAU / 16;
+    facet(planes, a, 37, 1, 0.05);                    // crown: large kite facets
+    facet(planes, a + TAU / 16, 25, 0.62, 0.335);     // crown: star facets round the table
+    facet(planes, a + TAU / 16, 180 - 41, 1, -0.05);  // back facets, few and large so they still read at phone size
+  }
+  for (let i = 0; i < 32; i++) facet(planes, i * TAU / 32, 90, 1, 0); // rim
+  return planes;
+}
+// Any convex outline that contains the middle. table = height of the flat top; step = emerald-style terraces instead of corner facets.
+function polygonCut(points, { table, step }) {
+  const planes = [], n = points.length, RIM = 0.05; facet(planes, 0, 0, 0, table);
+  points.forEach(([x1, y1], k) => {
+    const [x2, y2] = points[(k + 1) % n], a = Math.atan2(-(x2 - x1), y2 - y1), r = x1 * Math.cos(a) + y1 * Math.sin(a); // outward direction and distance of this side
+    facet(planes, a, 90, r, 0);
+    if (step) {
+      facet(planes, a, 52, r, RIM); facet(planes, a, 30, r - 0.13, RIM + 0.13 * Math.tan(52 * RAD));
+      facet(planes, a, 180 - 48, r, -RIM); facet(planes, a, 180 - 36, r - 0.35, -RIM - 0.35 * Math.tan(48 * RAD));
+    } else {
+      facet(planes, a, 38, r, RIM); facet(planes, a, 180 - 42, r, -RIM);
+      // corner facet: from the tip of the corner up to a point just inside where the table's corner would be
+      const len = Math.hypot(x1, y1), top = len * (1 - (table - RIM) / Math.tan(38 * RAD) / Math.min(r, 0.95 * len)) - 0.13;
+      facet(planes, Math.atan2(y1, x1), Math.atan2(table - RIM, len - top) / RAD, len, RIM);
+      facet(planes, Math.atan2(y1, x1), 180 - 33, len * 0.9, -RIM - 0.04);
+    }
+  });
+  return planes;
+}
+// The star isn't convex, so it is five kite-shaped stones set side by side, each with a ridge running out to its tip.
+function starCut() {
+  const pts = shapePoints(2, 1), cy = 0.06;
+  return Array.from({ length: 5 }, (_, i) => {
+    const planes = [], tip = pts[i * 2], kite = [[0, cy], pts[(i * 2 + 9) % 10], tip, pts[i * 2 + 1]], along = Math.atan2(tip[1] - cy, tip[0]);
+    kite.forEach(([x1, y1], k) => {
+      const [x2, y2] = kite[(k + 1) % 4], a = Math.atan2(-(x2 - x1), y2 - y1), r = x1 * Math.cos(a) + y1 * Math.sin(a), outer = k === 1 || k === 2;
+      facet(planes, a, 90, r, 0);
+      if (outer) { facet(planes, a, 40, r, 0.05); facet(planes, a, 180 - 42, r, -0.05); }
+    });
+    facet(planes, along, 12, Math.sin(along) * cy, 0.34); // ridge slopes down towards the tip
+    return planes;
+  });
+}
+// The light around the stone: a dark room with a big window top-left and a few spots for sparkle.
+function studioLight(x, y, z, spin) {
+  const c = Math.cos(spin), s = Math.sin(spin), u = x * c - y * s, v = x * s + y * c;
+  const lamp = (lx, ly, lz, size, power) => { const d = u * lx + v * ly + z * lz; return d > size ? power * Math.min(1, (d - size) / (1 - size) * 3) : 0; };
+  return 0.10 + 0.35 * Math.max(0, -v) + 0.25 * Math.max(0, -u)
+    + lamp(-0.50, -0.62, 0.60, 0.80, 2.4) + lamp(0.80, 0.25, 0.55, 0.88, 1.1) + lamp(0.10, 0.80, 0.59, 0.92, 1.3) + lamp(0.55, -0.75, 0.37, 0.94, 2.2);
+}
+// A generator, so the work can be spread over many frames: it pauses after every row of pixels.
+function* traceCrystal(def, radius, spin) {
+  const solids = def.cut(), SS = 3, N = Math.ceil(radius * 2.2) + 4, c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d'), img = g.createImageData(N, N), out = img.data, eta = def.ior, f0 = ((eta - 1) / (eta + 1)) ** 2;
+  const fresnel = cos => f0 + (1 - f0) * Math.pow(1 - cos, 5);
+  const ramp = def.ramp.map(h => [1, 3, 5].map(k => parseInt(h.slice(k, k + 2), 16)));
+  const edge = 1.6 / radius; // width of the polished facet edges
+  for (let py = 0; py < N; py++, yield) for (let px = 0; px < N; px++) {
+    let R = 0, G = 0, B = 0, hits = 0;
+    for (let k = 0; k < SS * SS; k++) {
+      let x = (px + (k % SS + 0.5) / SS - N / 2) / radius, y = (py + (Math.floor(k / SS) + 0.5) / SS - N / 2) / radius, z = 3;
+      const sx = x, sy = y;
+      // front surface: looking straight down, find the facet we land on (and the runner-up, to know how close its edge is)
+      let planes = null, tIn = -1e9, tNext = -1e9, face = -1, next = -1;
+      for (const solid of solids) {
+        let near = -1e9, near2 = -1e9, far = 1e9, a = -1, b = -1;
+        for (let i = 0; i < solid.length; i++) {
+          const q = solid[i], dn = -q[2], dist = q[3] - (q[0] * x + q[1] * y + q[2] * z);
+          if (dn < -1e-9) { const t = dist / dn; if (t > near) { near2 = near; b = a; near = t; a = i; } else if (t > near2) { near2 = t; b = i; } } else if (dn > 1e-9) { const t = dist / dn; if (t < far) far = t; } else if (dist < 0) far = -1e9;
+        }
+        if (near < far) { planes = solid; tIn = near; tNext = near2; face = a; next = b; break; }
+      }
+      if (!planes) continue;
+      const n = planes.length;
+      hits++; z -= tIn;
+      const f = planes[face], e = planes[next], cosI = f[2], F = fresnel(cosI);
+      // bend into the stone, then bounce around inside; every bit of light that finds its way back out adds up in glow
+      const k1 = 1 / eta, cosT = Math.sqrt(1 - k1 * k1 * (1 - cosI * cosI)), m = k1 * cosI - cosT;
+      let dx = m * f[0], dy = m * f[1], dz = -k1 + m * f[2], w = 1 - F, path = 0, glow = 0;
+      for (let b = 0; b < 6 && w > 0.02; b++) {
+        let t = 1e9, h = -1;
+        for (let i = 0; i < n; i++) { const q = planes[i], dn = q[0] * dx + q[1] * dy + q[2] * dz; if (dn > 1e-6) { const tt = (q[3] - q[0] * x - q[1] * y - q[2] * z) / dn; if (tt < t) { t = tt; h = i; } } }
+        if (h < 0) break;
+        t = Math.max(0, t); x += dx * t; y += dy * t; z += dz * t; path += t;
+        const q = planes[h], cos = q[0] * dx + q[1] * dy + q[2] * dz, sin2 = eta * eta * (1 - cos * cos);
+        let refl = 1;
+        if (sin2 < 1) { // some light gets out here
+          const co = Math.sqrt(1 - sin2), mm = co - eta * cos; refl = fresnel(co);
+          glow += w * (1 - refl) * studioLight(eta * dx + mm * q[0], eta * dy + mm * q[1], eta * dz + mm * q[2], spin) * Math.exp(-0.22 * path);
+        }
+        w *= refl; dx -= 2 * cos * q[0]; dy -= 2 * cos * q[1]; dz -= 2 * cos * q[2];
+      }
+      // facets turned to the window are brighter, those turned away fall into shade: this is what makes it look solid
+      const facing = -0.55 * f[0] - 0.75 * f[1], form = Math.max(0.35, 0.95 + 1.1 * facing);
+      let v = 1 - Math.exp(-1.25 * (glow + 0.17) * form);
+      const gap = (tIn - tNext) / (Math.hypot(f[0] / f[2] - e[0] / e[2], f[1] / f[2] - e[1] / e[2]) || 1);
+      if (gap < edge) v += (0.26 + 0.2 * facing) * (1 - gap / edge);
+      v = Math.max(0, Math.min(0.999, v)) * (ramp.length - 1);
+      const j = Math.floor(v), q = v - j, c0 = ramp[j], c1 = ramp[j + 1];
+      // glass-like reflection of the window across the upper left, fading out towards the middle
+      const mirror = Math.max(0, 1 - Math.hypot(sx - def.glass[0], (sy - def.glass[1]) * 1.25) / 0.62) ** 0.8 * (0.42 + 0.5 * Math.max(0, facing));
+      R += c0[0] + (c1[0] - c0[0]) * q + 255 * mirror; G += c0[1] + (c1[1] - c0[1]) * q + 255 * mirror; B += c0[2] + (c1[2] - c0[2]) * q + 255 * mirror;
+    }
+    if (!hits) continue;
+    const o = (py * N + px) * 4; out[o] = R / hits; out[o + 1] = G / hits; out[o + 2] = B / hits; out[o + 3] = 255 * hits / (SS * SS);
+  }
+  g.putImageData(img, 0, 0); return c;
+}
+function* makeCrystal(i, size) {
+  const def = CRYSTALS[i], col = COLORS[i], S = Math.ceil(size * 1.6), R = size * 0.41 * (def.scale || 1), canvas = () => { const c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d'); g.translate(S / 2, S / 2); return [c, g]; };
+  const stone = yield* traceCrystal(def, R, 0), lit = yield* traceCrystal(def, R, 0.55), at = -stone.width / 2;
+  const outline = (q, k, dx = 0, dy = 0) => { q.save(); q.translate(dx, dy); if (i === 4) { q.beginPath(); q.arc(0, 0, R * k, 0, TAU); } else shapePath(q, i, R * k); q.restore(); };
+  // main: shadow on the tile, coloured light spilling through the stone, then the stone and a star glint
+  const [main, g] = canvas();
+  g.save(); g.filter = `blur(${Math.max(1, size * 0.045)}px)`; g.fillStyle = 'rgba(0,0,0,0.75)'; outline(g, 0.97, size * 0.035, size * 0.10); g.fill(); g.restore();
+  g.save(); g.shadowColor = col.glow; g.shadowBlur = size * 0.22; g.fillStyle = col.c2; outline(g, 0.94); g.fill(); g.restore();
+  const place = (q, image) => { q.drawImage(image, at, at); q.lineWidth = Math.max(1, size * 0.018); q.strokeStyle = col.edge; q.lineJoin = 'round'; outline(q, 0.985); q.stroke(); };
+  place(g, stone);
+  g.fillStyle = '#fff'; g.beginPath();
+  for (let k = 0; k < 8; k++) { const a = k * TAU / 8, r = k % 2 ? R * 0.035 : R * 0.24; g.lineTo(R * def.glint[0] + Math.cos(a) * r, R * def.glint[1] + Math.sin(a) * r); }
+  g.fill();
+  // shine: the same stone with the lights moved; fading it in makes the facets flash one after another
+  const [shine, sg] = canvas(); place(sg, lit);
+  // pieces: the stone split like a pie, for the shatter. Each wedge fits one quarter of the stone, so its image is only
+  // that big: drawing eight mostly empty full-size images per gem would slow down large clears.
+  const Q = Math.ceil(R * 1.1) + 2, pieces = Array.from({ length: CRYSTAL_PIECES }, (_, k) => {
+    const c = document.createElement('canvas'), a = k * TAU / CRYSTAL_PIECES, b = a + TAU / CRYSTAL_PIECES, x = Math.cos((a + b) / 2) < 0 ? -Q : 0, y = Math.sin((a + b) / 2) < 0 ? -Q : 0;
+    c.width = c.height = Q; const pg = c.getContext('2d'); pg.translate(-x, -y);
+    pg.beginPath(); pg.moveTo(0, 0); for (const t of [a, b]) pg.lineTo(Math.cos(t) * R * 1.8, Math.sin(t) * R * 1.8); pg.closePath(); pg.clip();
+    pg.drawImage(lit, at, at); return { image: c, x: x / S, y: y / S, size: Q / S };
+  });
+  // shards: small bevelled splinters for the particles
+  const shards = [[[-14, 9], [2, -15], [13, 6]], [[-8, 12], [-4, -14], [9, -7], [6, 13]], [[-15, 3], [0, -7], [15, -2], [1, 8]]].map(pts => {
+    const c = document.createElement('canvas'); c.width = c.height = 32; const q = c.getContext('2d'); q.translate(16, 16);
+    pts.forEach((p, k) => { const e = pts[(k + 1) % pts.length]; q.fillStyle = def.shard[k % def.shard.length]; q.beginPath(); q.moveTo(0, 0); q.lineTo(p[0], p[1]); q.lineTo(e[0], e[1]); q.closePath(); q.fill(); });
+    return c;
+  });
+  return { main, shine, pieces, shards };
+}
+// Cutting all six stones takes a noticeable moment on a phone, so it runs a few milliseconds per frame, starting on the title
+// screen. render() drives it, which also means the simulator (which skips render) never spends time on it.
+let cutting = null, cutSize = 0;
+function startCutting(size) {
+  if (size === cutSize && !cutting) { showCrystals(); return; } // same size as before: the stones we have still fit
+  if (size === cutSize) return;
+  cutSize = size; crystals = {};
+  cutting = (function* () { const set = {}; for (let i = 0; i < CRYSTALS.length; i++) set[i] = yield* makeCrystal(i, size); return set; })();
+}
+function keepCutting(budget) {
+  const end = performance.now() + budget;
+  while (cutting && performance.now() < end) { const step = cutting.next(); if (step.done) { cutting = null; crystals = step.value; showCrystals(); } }
+}
+function showCrystals() {
+  for (const i in crystals) sprites[i] = crystals[i].main;
+  document.querySelectorAll('img[data-gem]').forEach(img => { img.src = sprites[img.dataset.gem].toDataURL(); }); // goal icons already on screen
+}
+
 function makeTileSprite(size, dark) {
   const c = document.createElement('canvas'); c.width = c.height = Math.ceil(size); const g = c.getContext('2d'), z = size, r = z * 0.14, m = z * 0.04;
   roundRect(g, m, m, z - 2 * m, z - 2 * m, r);
@@ -216,7 +401,7 @@ const allGoalsDone = () => goals.every(g => goalRemaining(g) === 0);
 
 // ---------- HUD ----------
 function goalIcon(gl) {
-  if (gl.type === 'collect') { const img = document.createElement('img'); img.src = sprites[gl.color].toDataURL(); return img; }
+  if (gl.type === 'collect') { const img = document.createElement('img'); img.dataset.gem = gl.color; img.src = sprites[gl.color].toDataURL(); return img; }
   const s = document.createElement('span'); s.className = 'ico';
   s.textContent = { score: '✦', ice: '❄', stone: '▣', corrupt: '☣', bombs: '⏱' }[gl.type];
   return s;
@@ -447,7 +632,7 @@ async function clearCells(initial, opts = {}) {
     if (g.special !== 'prism') collected[g.color]++;
     if (g.bomb) { bombsDefused++; texts.push({ text: 'DEFUSED', x: p.x, y: p.y, t: 0, life: 1, color: '#7dffa8', size: 18 }); fx.push({ type: 'ring', x: p.x, y: p.y, t: 0, life: 0.5, max: cs * 1.2, color: '#7dffa8' }); burst(p.x, p.y, '#7dffa8', 10, 6, 'spark'); }
     g.dieT = 0; dying.push(g);
-    burst(p.x, p.y, g.special === 'prism' ? '#ffffff' : COLORS[g.color].glow, 9, 6); burst(p.x, p.y, '#ffffff', 3, 6, 'spark');
+    if (isCrystal(g)) { burst(p.x, p.y, g.color, 9, 6, 'crystal'); glitter(p.x, p.y, COLORS[g.color].glow); } else burst(p.x, p.y, g.special === 'prism' ? '#ffffff' : COLORS[g.color].glow, 9, 6); burst(p.x, p.y, '#ffffff', 3, 6, 'spark');
     const cr = creations.get(k);
     if (cr) { const ng = newGem(cr.color, r, c, cr.special); ng.pop = 1; cell.gem = ng; }
   }
@@ -761,12 +946,21 @@ function afterBooster() {
 }
 
 // ---------- particles ----------
+const isCrystal = g => g.special !== 'prism' && g.color in crystals;
 function burst(x, y, color, n, speed, kind = 'shard') {
   for (let i = 0; i < n; i++) {
     const a = Math.random() * TAU, s = (0.3 + Math.random()) * speed * cs / 12;
     particles.push({ x, y, vx: Math.cos(a) * s * 60, vy: Math.sin(a) * s * 60 - (kind === 'ember' ? 20 : 40), life: 0,
       max: kind === 'spark' ? 0.25 + Math.random() * 0.3 : kind === 'ember' ? 0.6 + Math.random() * 0.7 : 0.5 + Math.random() * 0.6,
       size: (kind === 'spark' ? 1.5 + Math.random() * 1.5 : 2.5 + Math.random() * 4.5) * cs / 56, color, rot: Math.random() * TAU, kind });
+  }
+  if (particles.length > 220) particles.splice(0, particles.length - 220);
+}
+// slow twinkling dust left hanging where a crystal broke
+function glitter(x, y, color) {
+  for (let i = 0; i < 5; i++) {
+    const a = fxRand() * TAU, s = (0.4 + fxRand()) * cs;
+    particles.push({ x, y, vx: Math.cos(a) * s * 1.6, vy: Math.sin(a) * s * 1.6, life: 0, max: 0.5 + fxRand() * 0.45, size: (0.10 + fxRand() * 0.12) * cs, color, rot: fxRand() * TAU, kind: 'glitter' });
   }
   if (particles.length > 220) particles.splice(0, particles.length - 220);
 }
@@ -829,10 +1023,10 @@ function update(dt) {
     if (g.glint > 0) { g.glint += dt * 1.6; if (g.glint >= 1) g.glint = 0; }
   }
   if (settleWaiters.length && (!grid.length || allSettled())) { const w = settleWaiters; settleWaiters = []; w.forEach(f => f()); }
-  dying = dying.filter(g => (g.dieT += dt) < 0.3);
+  dying = dying.filter(g => (g.dieT += dt) < (isCrystal(g) ? CRYSTAL_DIE : 0.3));
   particles = particles.filter(p => {
     p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt;
-    if (p.kind === 'ember') { p.vy -= 120 * dt; p.vx *= 0.96; p.vy *= 0.96; } else { p.vy += 600 * dt * cs / 56; p.vx *= 0.98; }
+    if (p.kind === 'glitter') { p.vx *= 0.94; p.vy *= 0.94; } else if (p.kind === 'ember') { p.vy -= 120 * dt; p.vx *= 0.96; p.vy *= 0.96; } else { p.vy += 600 * dt * cs / 56; p.vx *= 0.98; }
     return p.life < p.max;
   });
   punch = Math.max(0, punch - dt * 0.25);
@@ -992,6 +1186,21 @@ function drawBoard() {
   }
 }
 
+// A crystal breaking: it swells and flares for a moment, then its pieces drift apart, turn and fade.
+function drawShatter(cr, k, S) {
+  const swell = Math.min(1, k / 0.22), out = Math.max(0, (k - 0.22) / 0.78), ease = 1 - (1 - out) ** 3;
+  S *= 1 + 0.14 * Math.sin(swell * Math.PI / 2);
+  for (let i = 0; i < CRYSTAL_PIECES; i++) {
+    const a = (i + 0.5) * TAU / CRYSTAL_PIECES, d = ease * cs * (0.34 + 0.12 * (i % 3)), z = S * (1 - out * 0.45);
+    ctx.save(); ctx.globalAlpha = (1 - out) ** 1.3; ctx.translate(Math.cos(a) * d, Math.sin(a) * d + out * out * cs * 0.18);
+    // turn each piece about its own middle, not about the centre of the gem
+    const mx = Math.cos(a) * S * 0.14, my = Math.sin(a) * S * 0.14; ctx.translate(mx, my); ctx.rotate(ease * (i % 2 ? 0.9 : -0.9)); ctx.translate(-mx, -my);
+    const p = cr.pieces[i]; ctx.drawImage(p.image, p.x * z, p.y * z, p.size * z, p.size * z); ctx.restore();
+  }
+  const fl = k < 0.22 ? swell : 1 - out * 4;
+  if (fl > 0) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = fl * 0.55; ctx.drawImage(cr.shine, -S / 2, -S / 2, S, S); }
+}
+
 function drawGem(g, alpha = 1, extraScale = 1) {
   const x = ox + (g.x + 0.5) * cs, y = oy + (g.y + 0.5) * cs;
   if (y < oy - cs * 0.5) return; // still above the board
@@ -1014,9 +1223,14 @@ function drawGem(g, alpha = 1, extraScale = 1) {
   }
   const sp = sprites[g.color], S = cs * 1.6 * s;
   ctx.save(); ctx.translate(0, cs * 0.35 * sq); ctx.scale(1 + sq, 1 - sq); ctx.translate(0, -cs * 0.35 * sq);
-  if (g.dieT !== undefined) ctx.rotate(g.dieT * 6);
-  ctx.drawImage(sp, -S / 2, -S / 2, S, S);
-  if (g.dieT !== undefined || g.lift) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = alpha * Math.min(1, (g.dieT !== undefined ? g.dieT * 5 : g.lift * 0.5)); ctx.drawImage(sp, -S / 2, -S / 2, S, S); ctx.globalAlpha = alpha; ctx.globalCompositeOperation = 'source-over'; }
+  const cr = crystals[g.color];
+  if (cr && g.dieT !== undefined) drawShatter(cr, g.dieT / CRYSTAL_DIE, cs * 1.6 * s / extraScale);
+  else {
+    if (g.dieT !== undefined) ctx.rotate(g.dieT * 6);
+    ctx.drawImage(sp, -S / 2, -S / 2, S, S);
+    if (cr && (g.glint > 0 || isSel)) { ctx.globalAlpha = alpha * (isSel ? 0.5 + 0.5 * Math.sin(time * 5) : Math.sin(g.glint * Math.PI)); ctx.drawImage(cr.shine, -S / 2, -S / 2, S, S); ctx.globalAlpha = alpha; }
+    if (g.dieT !== undefined || g.lift) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = alpha * Math.min(1, (g.dieT !== undefined ? g.dieT * 5 : g.lift * 0.5)); ctx.drawImage(sp, -S / 2, -S / 2, S, S); ctx.globalAlpha = alpha; ctx.globalCompositeOperation = 'source-over'; }
+  }
   ctx.restore();
   if (g.glint > 0) {
     ctx.globalCompositeOperation = 'lighter'; const k = Math.sin(g.glint * Math.PI), R = cs * 0.32 * k;
@@ -1116,7 +1330,17 @@ function drawFx() {
   }
   for (const p of particles) {
     ctx.globalAlpha = 1 - p.life / p.max;
-    if (p.kind === 'spark') {
+    if (p.kind === 'crystal') {
+      // tumbling splinter: squashing one side as it turns makes it flip in 3D and catch the light
+      const set = crystals[p.color]; if (!set) continue;
+      const z = p.size * 3.2, a = p.rot + p.life * 7, flip = Math.cos(p.rot * 3 + p.life * 13);
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(a); ctx.scale(1, 0.25 + 0.75 * Math.abs(flip));
+      ctx.drawImage(set.shards[Math.floor(p.rot * 10) % set.shards.length], -z / 2, -z / 2, z, z); ctx.restore();
+    } else if (p.kind === 'glitter') {
+      const k = p.life / p.max, z = p.size * (1 - k * 0.5) * (0.55 + 0.45 * Math.sin(p.rot + p.life * 22));
+      ctx.drawImage(glowSprite(p.color), p.x - z, p.y - z, z * 2, z * 2);
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(p.x - z, p.y - z * 0.06, z * 2, z * 0.12); ctx.fillRect(p.x - z * 0.06, p.y - z, z * 0.12, z * 2);
+    } else if (p.kind === 'spark') {
       ctx.strokeStyle = p.color; ctx.lineWidth = p.size;
       ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.04, p.y - p.vy * 0.04); ctx.stroke();
     } else {
@@ -1137,6 +1361,7 @@ function drawFx() {
 }
 
 function render() {
+  if (cutting) keepCutting(state !== 'play' ? 16 : animating() ? 3 : 10); // ms: more while nothing is moving
   drawBackground();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
@@ -1148,7 +1373,7 @@ function render() {
   ctx.save(); ctx.beginPath(); ctx.rect(ox - cs, oy, cs * (COLS + 2), cs * ROWS + cs); ctx.clip();
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const g = grid[r][c].gem; if (g) drawGem(g); }
   ctx.restore();
-  for (const g of dying) drawGem(g, 1 - g.dieT / 0.3, 1 + g.dieT * 2.2);
+  for (const g of dying) drawGem(g, Math.max(0, 1 - g.dieT / 0.3), 1 + g.dieT * 2.2);
   drawFx();
   ctx.restore();
   if (flash > 0) { ctx.fillStyle = `rgba(${flashColor},${flash * 0.5})`; ctx.fillRect(0, 0, W, H); if (flash < 0.05) flashColor = '255,240,255'; }
