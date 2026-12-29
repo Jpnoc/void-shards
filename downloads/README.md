@@ -1,5 +1,7 @@
 # Downloads
 
+- [VoidShards-1.9.aab](VoidShards-1.9.aab): **version 1.9 (code 10)**: Google TEST ads only; replaces the local 1.8. Sign it with your upload key, then upload.
+
 - [VoidShards-1.7.aab](VoidShards-1.7.aab): **version 1.7 (code 8)**: latest game (3D cut gems, smooth performance) with Google TEST ads only. Sign it with your upload key, then upload.
 
 - [VoidShards-1.6.aab](VoidShards-1.6.aab): **version 1.6 (code 7)**: smooth performance fix (no stutter, no audio distortion, less heat) + Google TEST ads. Sign it with your upload key, then upload.
