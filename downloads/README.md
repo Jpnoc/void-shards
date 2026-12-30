@@ -1,5 +1,7 @@
 # Downloads
 
+- [VoidShards-2.0.aab](VoidShards-2.0.aab): **version 2.0 (code 20)**: Google TEST ads only, locked; title screen shows 'v2.0 · TEST ADS'. Sign it with your upload key, then upload.
+
 - [VoidShards-1.9.aab](VoidShards-1.9.aab): **version 1.9 (code 10)**: Google TEST ads only; replaces the local 1.8. Sign it with your upload key, then upload.
 
 - [VoidShards-1.7.aab](VoidShards-1.7.aab): **version 1.7 (code 8)**: latest game (3D cut gems, smooth performance) with Google TEST ads only. Sign it with your upload key, then upload.
