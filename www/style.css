@@ -109,3 +109,5 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .fake-ad-count { font-size: 48px; font-weight: 900; color: var(--accent2); }
 
 .policy-link { color: var(--muted); font-size: 13px; }
+
+.build-info { margin-top: 6px; font-size: 12px; letter-spacing: 1px; opacity: 0.55; }
