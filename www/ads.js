@@ -7,6 +7,14 @@ const Ads = (() => {
   try { if (native) AdMob = cap.registerPlugin ? cap.registerPlugin('AdMob') : (cap.Plugins && cap.Plugins.AdMob) || null; }
   catch (e) { console.warn('AdMob plugin unavailable', e); }
   let initialized = false, canRequest = true, loading = null, loaded = false;
+  // Safety lock: while USE_TEST_ADS is on, only Google's official test unit can ever be requested,
+  // whatever ADMOB_REWARDED_ID says, so a test build can never show real ads.
+  const GOOGLE_TEST_REWARDED = 'ca-app-pub-3940256099942544/5224354917';
+  const adUnit = () => CONFIG.USE_TEST_ADS ? GOOGLE_TEST_REWARDED : CONFIG.ADMOB_REWARDED_ID;
+
+  // Show the version and ad mode on the title screen, so testers can see which build they have.
+  const info = document.getElementById('build-info');
+  if (info) info.textContent = 'v' + (CONFIG.APP_VERSION || '?') + (CONFIG.USE_TEST_ADS ? ' · TEST ADS' : '');
 
   async function init() {
     if (!AdMob || initialized) return;
@@ -25,7 +33,7 @@ const Ads = (() => {
 
   function preload() {
     if (!AdMob || !canRequest || loaded || loading) return loading;
-    loading = AdMob.prepareRewardVideoAd({ adId: CONFIG.ADMOB_REWARDED_ID, isTesting: CONFIG.USE_TEST_ADS })
+    loading = AdMob.prepareRewardVideoAd({ adId: adUnit(), isTesting: CONFIG.USE_TEST_ADS })
       .then(() => { loaded = true; })
       .catch(e => { console.warn('Rewarded ad failed to load', e); })
       .finally(() => { loading = null; });

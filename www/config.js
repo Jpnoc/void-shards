@@ -5,6 +5,7 @@ const CONFIG = {
 
   // TEST ADS ARE ON: every ad is a Google sample ad marked "Test Ad", safe to tap, and earns nothing.
   // To switch to real ads: set USE_TEST_ADS to false and ADMOB_REWARDED_ID to REAL_REWARDED_ID.
+  APP_VERSION: '2.0',
   USE_TEST_ADS: true,
   ADMOB_REWARDED_ID: 'ca-app-pub-3940256099942544/5224354917', // Google's official test rewarded ad unit
   REAL_REWARDED_ID: 'ca-app-pub-8133533482418386/3215329348',  // Void Shards "Out of moves" rewarded unit
