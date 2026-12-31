@@ -16,7 +16,12 @@ const Ads = (() => {
   const info = document.getElementById('build-info');
   if (info) info.textContent = 'v' + (CONFIG.APP_VERSION || '?') + (CONFIG.USE_TEST_ADS ? ' · TEST ADS' : '');
 
-  async function init() {
+  // Ads are loaded only when the player taps "Watch ad", never in the background. A loaded ad lives in
+  // a hidden web view that shares the game's web engine, and while online it made the game's sound
+  // crackle during play (airplane mode, with no ad loaded, was clean).
+  let initPromise = null;
+  function init() { return initPromise || (initPromise = doInit()); }
+  async function doInit() {
     if (!AdMob || initialized) return;
     initialized = true;
     try {
@@ -28,7 +33,6 @@ const Ads = (() => {
         canRequest = after.canRequestAds !== false;
       } else canRequest = info.canRequestAds !== false;
     } catch (e) { console.warn('AdMob init failed', e); }
-    preload();
   }
 
   function preload() {
@@ -56,17 +60,19 @@ const Ads = (() => {
   // Resolves true only if the player watched to the end and earned the reward.
   async function showRewarded() {
     if (!AdMob) return fakeAd();
+    await init();
     if (!canRequest) return false;
     if (!loaded) await preload();
     if (!loaded) return false;
     loaded = false;
     try { await AdMob.showRewardVideoAd(); return true; }
     catch (e) { return false; }
-    finally { setTimeout(preload, 1000); }
+    // no background preload of the next ad: it is fetched the next time the player asks for one
   }
 
   async function privacyOptions() {
     if (!AdMob) return false;
+    await init();
     try { await AdMob.showPrivacyOptionsForm(); return true; } catch (e) { return false; }
   }
 

@@ -885,6 +885,7 @@ function continueGame() {
   updateHUD(); busy = false;
 }
 async function watchAd() {
+  if (!Ads.isReady()) toast('Loading ad…');
   Audio2.suspend();
   const ok = await Ads.showRewarded();
   Audio2.resume();
@@ -1492,7 +1493,7 @@ window.addEventListener('resize', resize);
 // Start the render loop first so nothing below can ever leave the game frozen.
 requestAnimationFrame(loop);
 resize(); refreshAudioButtons(); refreshWallet();
-try { Ads.init(); } catch (e) { console.warn('Ads init failed', e); }
+// Ads start only when the player first asks for one (see ads.js)
 // debug hook for automated testing
 window.__vs = { get state() { return state; }, get busy() { return busy; }, get moves() { return moves; }, get score() { return score; }, findValidMove, attemptSwap, startLevel, goalRemaining: () => goals.map(goalRemaining) };
 })();
